@@ -4,9 +4,10 @@ module Language.WebAssembly.Optimize
 import Data.List (foldl')
 import Language.WebAssembly.AST
 import Language.WebAssembly.Validate
+import Language.WebAssembly.Calls (inlineSmall, tailLoops)
 import Language.WebAssembly.Specialize (specialize)
 
-data Pass = FoldIntegers | RemoveNops | RemoveDeadCode | FuseLocals | SpecializeGC
+data Pass = FoldIntegers | RemoveNops | RemoveDeadCode | FuseLocals | SpecializeGC | TailLoops | InlineSmall
   deriving (Eq,Show,Enum,Bounded)
 
 -- | Bottom-up, including both arms of conditionals. Revalidate after edits.
@@ -31,14 +32,18 @@ optimize = optimizeWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeGC,FoldI
 optimizeWith :: [Pass] -> ValidatedModule -> Either ValidationError ValidatedModule
 optimizeWith passes v = validate (foldl' step (toModule v) passes)
   where
+    step m TailLoops = tailLoops m
+    step m InlineSmall = inlineSmall m
     step m SpecializeGC = specialize m
-    step (ModuleWith r is fs es) pass =
-      ModuleWith r is [Function t ls (rewrite (apply pass) xs) | Function t ls xs <- fs] es
+    step m RemoveNops = mapBodies (filter (/= Nop)) m
+    step m RemoveDeadCode = mapBodies removeDeadCode m
+    step m FuseLocals = mapBodies fuseLocals m
+    step m FoldIntegers = mapBodies foldIntegers m
+    mapBodies f (ModuleWith r is fs es) =
+      ModuleWith r is [Function t ls (rewrite f xs) | Function t ls xs <- fs] es
 
-apply :: Pass -> [Instruction] -> [Instruction]
-apply SpecializeGC = id -- handled at module scope
-apply RemoveNops = filter (/= Nop)
-apply RemoveDeadCode = live
+removeDeadCode :: [Instruction] -> [Instruction]
+removeDeadCode = live
   where
     live [] = []
     live (x:xs) = x : case x of
@@ -49,12 +54,14 @@ apply RemoveDeadCode = live
       Br _ -> []
       BrTable _ _ -> []
       _ -> live xs
-apply FuseLocals = fuse
+fuseLocals :: [Instruction] -> [Instruction]
+fuseLocals = fuse
   where
     fuse (LocalSet i:LocalGet j:xs) | i == j = LocalTee i : fuse xs
     fuse (x:xs) = x : fuse xs
     fuse [] = []
-apply FoldIntegers = reverse . foldl' step []
+foldIntegers :: [Instruction] -> [Instruction]
+foldIntegers = reverse . foldl' step []
   where
     -- Fixed-width Haskell arithmetic wraps like Wasm. Never erase a trap.
     step (I32Const b:I32Const a:xs) I32Add = I32Const (a+b):xs

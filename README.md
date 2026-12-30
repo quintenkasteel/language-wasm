@@ -138,6 +138,23 @@ checked bridge for calls from JavaScript. Unary i32 signatures have a
 specialized wrapper which checks arity, argument and result without
 allocating an argument array on each invocation.
 
+### Batch generation
+
+Use `Compiler.iterateI32 "batch" "step"` to generate a procedure taking
+an initial state and signed count. It applies the i32-to-i32 step in
+order, preserving effects and returning the last state. Non-positive
+counts leave the state unchanged. `Compiler.scanI32 "scan" "step"` adds a
+byte offset and writes each new state into memory 0. The whole output
+range is checked before invoking the first step. A trap in the step may
+leave a written prefix. See [the Canopy example](canopy/Main.hs).
+
+For performance experiments, pass `TailLoops` and `InlineSmall` in that
+order to `compileWith` after specialization. The first converts direct
+self tail calls in procedures without extra locals to loop branches.
+The second inlines small, straight-line i32 functions with a code growth
+budget and reusable scratch locals. Neither changes function indices.
+See [batch timings](benchmark/README.md#one-million-canopy-updates).
+
 ## Benchmarks
 
 Run `stack run canopy-example > canopy.wat`, `stack run wasm-benchmark`

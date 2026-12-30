@@ -3,7 +3,7 @@
 -- precede definitions even when a caller references a later definition.
 module Language.WebAssembly.Compiler
   ( Program (..), Procedure (..), Statement (..), SourceSpan (..), LinkError (..)
-  , Artifact (..), compile, compileOptimized, compileWith
+  , Artifact (..), iterateI32, scanI32, compile, compileOptimized, compileWith
   ) where
 
 import Control.Monad (foldM)
@@ -139,3 +139,34 @@ lower funcs proc = do
         Jump n -> Br <$> target n
         JumpIf n -> BrIf <$> target n
         Located info op -> emit locals labels (Just info) op
+
+-- | Create a procedure taking (state, count) and returning the final state.
+-- The target takes and returns one i32. A non-positive signed count is
+-- a no-op. Each update still performs its original effects in order.
+iterateI32 :: Text -> Text -> Procedure
+iterateI32 name update = Procedure name [("state",I32),("count",I32)] (Just I32) []
+  [ Get "count", Emit (I32Const 0), Emit I32LeS
+  , Choose (Just I32) [Get "state"]
+      [Get "state", Invoke update, Get "count", Emit (I32Const 1), Emit I32Sub, TailInvoke name]
+  ]
+
+-- | Create a procedure taking (state, count, byteOffset). Each new state
+-- is written as an i32 into memory 0. Return the final state. A non-positive
+-- count is a no-op. Check the entire slice before invoking the update.
+-- The caller owns the slice. An update that traps can leave a written prefix.
+scanI32 :: Text -> Text -> Procedure
+scanI32 name update = Procedure name [("state",I32),("count",I32),("ptr",I32)] (Just I32) []
+  [ Get "count", Emit (I32Const 0), Emit I32LeS
+  , Choose Nothing [Get "state", Emit Return] []
+  -- Widen before calculating ptr + 4*count to reject wrapping ranges.
+  , Get "ptr", Emit I64ExtendI32U, Get "count", Emit I64ExtendI32U
+  , Emit (I64Const 4), Emit I64Mul, Emit I64Add
+  , Emit MemorySize, Emit I64ExtendI32U, Emit (I64Const 65536), Emit I64Mul
+  , Emit I64GtU, Choose Nothing [Emit Unreachable] []
+  , Repeat "next" Nothing
+      [ Get "ptr", Get "state", Invoke update, Tee "state", Emit (Access Store32 (MemArg 2 0))
+      , Get "ptr", Emit (I32Const 4), Emit I32Add, Set "ptr"
+      , Get "count", Emit (I32Const 1), Emit I32Sub, Tee "count", JumpIf "next"
+      ]
+  , Get "state"
+  ]

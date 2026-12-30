@@ -12,3 +12,7 @@ benchmark/abi.json
 benchmark/variants.bin
 canopy-baseline.wasm
 benchmark/dot.wasm
+canopy-tail.wasm
+canopy-loop.wasm
+canopy-inline.wasm
+canopy-scan.wasm

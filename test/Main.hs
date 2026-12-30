@@ -94,6 +94,44 @@ main = hspec $ do
       let body = [C.Scope "outer" Nothing [C.Get "x",C.Choose Nothing [C.Jump "outer"] []], C.Get "x"]
       out <- either (fail . show) pure (C.compile (program [fn "main" body]))
       C.wat out `shouldSatisfy` T.isInfixOf "br 1"
+  describe "call optimizations" $ do
+    let x = LocalIdx 0
+        y = LocalIdx 1
+        self = FuncIdx 0
+        unary = Signature [I32] (Just I32)
+        runPass p fs = fmap toModule (validate (Module [] fs []) >>= optimizeWith [p])
+    it "assigns tail arguments in reverse stack order and shifts function branches" $ do
+      let f = Function (Signature [I32,I32] (Just I32)) []
+          src = [LocalGet x,LocalGet y,BrIf (LabelIdx 0),Drop,
+                 LocalGet y,LocalGet x,ReturnCall self]
+          dst = [LocalGet x,LocalGet y,BrIf (LabelIdx 1),Drop,
+                 LocalGet y,LocalGet x,LocalSet y,LocalSet x,Br (LabelIdx 0)]
+      runPass TailLoops [f src] `shouldBe` Right (Module [] [f [Loop (Just I32) dst]] [])
+    it "keeps inner labels and shifts only escaping table targets" $ do
+      let f = Function unary []
+          choices label = Block (Just I32)
+            [LocalGet x,LocalGet x,BrTable [LabelIdx 0] (LabelIdx label)]
+      runPass TailLoops [f [choices 1,ReturnCall self]] `shouldBe`
+        Right (Module [] [f [Loop (Just I32) [choices 2,LocalSet x,Br (LabelIdx 0)]]] [])
+    it "does not reuse locals that must be reset on recursive entry" $ do
+      let f = Function unary [I32] [LocalGet y,ReturnCall self]
+      runPass TailLoops [f] `shouldBe` Right (Module [] [f] [])
+    it "inlines twice using one scratch area with freshly cleared locals" $ do
+      let helper = Function unary [I32] [LocalGet y,LocalGet x,LocalSet y]
+          caller = Function unary [] [LocalGet x,Call self,Call self]
+          z = LocalIdx 2
+          expansion = [LocalSet y,I32Const 0,LocalSet z,LocalGet z,LocalGet y,LocalSet z]
+          expected = Function unary [I32,I32] (LocalGet x:expansion ++ expansion)
+      runPass InlineSmall [helper,caller] `shouldBe` Right (Module [] [helper,expected] [])
+    it "bounds expansion and preserves potentially trapping arithmetic" $ do
+      let helper = Function unary [] [LocalGet x,I32Const 0,I32DivS]
+          caller = Function unary [] (LocalGet x:replicate 100 (Call self))
+      case runPass InlineSmall [helper,caller] of
+        Right (Module _ [_,Function _ _ ops] _) -> do
+          ops `shouldContain` [I32DivS]
+          ops `shouldContain` [Call self]
+          length ops `shouldSatisfy` (<=165)
+        _ -> expectationFailure "inline pass failed validation"
   describe "bounded GC specialization" $ do
     let ty = TypeIdx 0
         record mut = emptyResources{recTypes=[Struct [Field I32 mut]]}

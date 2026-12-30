@@ -18,3 +18,47 @@ for (const path of ['canopy-baseline.wasm', 'canopy.wasm']) {
   assert.deepEqual(reports, expected)
 }
 console.log('Baseline and specialized closure, recursive list and callback passed')
+
+for (const variant of ['tail', 'loop', 'inline']) {
+  const reports = []
+  let failAt = -1
+  const stop = new Error('stop')
+  const { instance } = await WebAssembly.instantiate(readFileSync('canopy-' + variant + '.wasm'), {
+    host: { report(n) {
+      reports.push(n)
+      if (reports.length === failAt) throw stop
+    } }
+  })
+  const { batch } = instance.exports
+  for (const n of [-1, 0, 1, 2, 100000]) {
+    const seed = 2147483640
+    reports.length = 0
+    const expected = Array.from({ length: Math.max(0, n) }, (_, i) => (seed + 12 * (i + 1)) | 0)
+    assert.equal(batch(seed, n), expected.at(-1) ?? seed)
+    assert.deepEqual(reports, expected)
+  }
+  reports.length = 0
+  failAt = 3
+  assert.throws(() => batch(0, 100), err => err === stop)
+  assert.deepEqual(reports, [12, 24, 36])
+  console.log(variant, 'preserved batch results, callback order and exception timing')
+}
+
+const { instance } = await WebAssembly.instantiate(readFileSync('canopy-scan.wasm'))
+const { scan, memory } = instance.exports
+const data = new Int32Array(memory.buffer)
+data.fill(-1)
+assert.equal(scan(7, 0, -1), 7)
+assert.equal(scan(7, -1, 0), 7)
+for (const [n, ptr] of [[2, data.byteLength - 4], [1, -2], [0x40000000, 0]]) {
+  assert.throws(() => scan(0, n, ptr), WebAssembly.RuntimeError)
+}
+assert.ok(data.every(x => x === -1))
+assert.equal(scan(0, 1, data.byteLength - 4), 12)
+assert.equal(data.at(-1), 12)
+const seed = 2147483640
+assert.equal(scan(seed, 1000000, 4), (seed + 12000000) | 0)
+assert.equal(data[0], -1)
+for (let i = 1; i <= 1000000; i++) assert.equal(data[i], (seed + 12 * i) | 0)
+assert.equal(data[1000001], -1)
+console.log('Buffered updates preserved all states and rejected invalid ranges')

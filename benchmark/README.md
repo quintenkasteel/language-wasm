@@ -1,5 +1,52 @@
 # Native Wasm versus equivalent JavaScript
 
+## One million Canopy updates
+
+Run `stack run canopy-example > canopy.wat` first. The two commands
+below measure different delivery contracts. Times in [updates.csv](updates.csv)
+are milliseconds per million updates, reported as the median of five
+run medians on a shared Linux worker. Each run rotates the execution
+order with six warmups and 18 measured samples. Small differences may
+be noise. The benchmark prints its sample arrays as JSON.
+
+### Synchronous reports
+
+`node benchmark/updates.cjs` checks the final state, report count and
+order-sensitive checksum. Every update invokes the same JS callback.
+The extra hashing and larger batch size change this workload relative
+to the earlier measurements below.
+
+| Implementation | Node 24 | Chromium 158 | Firefox 153 |
+|---|---:|---:|---:|
+| JS closure and list | 8.53 | 30.95 | 22.50 |
+| JS simplified arithmetic | 6.27 | 21.35 | 3.00 |
+| Wasm, one call per update | 14.17 | 37.00 | 20.00 |
+| Wasm, one batch with tail calls | 13.80 | 31.35 | 23.00 |
+| Wasm, batch with loop | 14.62 | 32.75 | 19.00 |
+| Wasm, batch with loop and inlining | 14.13 | 34.80 | 17.00 |
+
+The fastest Wasm variant differed by engine. Simplified JS was fastest
+on each engine. Both compiler passes are opt-in.
+
+### Buffered states
+
+`node benchmark/updates.cjs --buffer` writes every intermediate result
+into a preallocated Int32Array. No per-step callback or hash is required.
+Each sample times eight batches of one million updates and divides by
+eight. The driver checks the final state and every element of the last
+batch outside the timer. Memory allocation, copying and downstream
+processing are excluded.
+
+| Implementation | Node 24 | Chromium 158 | Firefox 153 |
+|---|---:|---:|---:|
+| JS writing Wasm memory | 1.16 | 0.78 | 1.25 |
+| JS writing its own array | 1.12 | 0.78 | 1.25 |
+| Wasm scan | 0.50 | 0.52 | 6.06 |
+
+Use this path when consumers can read the entire slice after the batch.
+It changes when consumers can observe results. It cannot replace a
+callback that can cancel an update, throw or affect the next state.
+
 ## Specialization, batching and SIMD
 
 Five fresh runs per engine on a shared Linux worker. Values are median
