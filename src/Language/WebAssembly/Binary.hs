@@ -1,0 +1,83 @@
+module Language.WebAssembly.Binary (encode) where
+
+import Data.Bits (shiftR, (.&.), (.|.))
+import qualified Data.ByteString as B
+import Data.ByteString.Builder (Builder, byteString, lazyByteString, toLazyByteString, word8)
+import qualified Data.ByteString.Lazy as L
+import Data.List (group, mapAccumL)
+import qualified Data.Map.Strict as Map
+import qualified Data.Text.Encoding as Text
+import Data.Word (Word8)
+import Language.WebAssembly.AST
+import Language.WebAssembly.Validate (ValidatedModule, toModule)
+
+-- | Canonical signed and unsigned LEB128. Arithmetic right shift preserves sign.
+leb :: Bool -> Integer -> Builder
+leb signed n
+  | done = word8 low
+  | otherwise = word8 (low .|. 128) <> leb signed (shiftR n 7)
+  where
+    low = fromIntegral (n .&. 127)
+    done = if signed then n >= -64 && n < 64 else n < 128
+
+unsigned :: Integral a => a -> Builder
+unsigned = leb False . toInteger
+
+vector :: (a -> Builder) -> [a] -> Builder
+vector put xs = unsigned (length xs) <> foldMap put xs
+
+sized :: Builder -> Builder
+sized b = unsigned (L.length bytes) <> lazyByteString bytes
+  where bytes = toLazyByteString b
+
+section :: Word8 -> (a -> Builder) -> [a] -> Builder
+section _ _ [] = mempty
+section tag put xs = word8 tag <> sized (vector put xs)
+
+value :: ValueType -> Builder
+value I32 = word8 0x7f
+value I64 = word8 0x7e
+
+signature :: Signature -> Builder
+signature (Signature ps r) = word8 0x60 <> vector value ps <> vector value (maybe [] pure r)
+
+-- | Encode a validated module, sharing signatures in first-use order.
+encode :: ValidatedModule -> B.ByteString
+encode checked = L.toStrict . toLazyByteString $ mconcat
+  [ byteString (B.pack [0,97,115,109,1,0,0,0])
+  , section 1 signature unique
+  , section 2 putImport (zip imports indices)
+  , section 3 unsigned (drop (length imports) indices)
+  , section 7 putExport exports
+  , section 10 putFunction functions
+  ]
+  where
+    Module imports functions exports = toModule checked
+    sigs = [s | Import _ _ s <- imports] ++ [s | Function s _ _ <- functions]
+    (table, indices) = mapAccumL intern Map.empty sigs
+    unique = Map.elems (Map.fromList [(i,s) | (s,i) <- Map.toList table])
+    intern acc s = case Map.lookup s acc of
+      Just i -> (acc,i)
+      Nothing -> let i = Map.size acc in (Map.insert s i acc,i)
+    name = sized . byteString . Text.encodeUtf8
+    putImport (Import m n _, i) = name m <> name n <> word8 0 <> unsigned i
+    putExport (Export n (FuncIdx i)) = name n <> word8 0 <> unsigned i
+    putFunction (Function _ locals ops) =
+      sized (vector putGroup (group locals) <> foldMap instruction ops <> word8 11)
+    putGroup xs = unsigned (length xs) <> foldMap value (take 1 xs)
+
+instruction :: Instruction -> Builder
+instruction op = case op of
+  Call (FuncIdx i) -> word8 0x10 <> unsigned i
+  Drop -> word8 0x1a
+  LocalGet (LocalIdx i) -> word8 0x20 <> unsigned i
+  LocalSet (LocalIdx i) -> word8 0x21 <> unsigned i
+  LocalTee (LocalIdx i) -> word8 0x22 <> unsigned i
+  I32Const x -> word8 0x41 <> leb True (toInteger x)
+  I64Const x -> word8 0x42 <> leb True (toInteger x)
+  I32Add -> word8 0x6a
+  I32Sub -> word8 0x6b
+  I32Mul -> word8 0x6c
+  I64Add -> word8 0x7c
+  I64Sub -> word8 0x7d
+  I64Mul -> word8 0x7e
