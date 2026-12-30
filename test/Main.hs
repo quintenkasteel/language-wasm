@@ -5,6 +5,7 @@ import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Control.Monad (when)
 import qualified Language.WebAssembly.Core as Core
+import qualified Language.WebAssembly.JavaScript as JS
 import qualified Language.WebAssembly.Compiler as C
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
@@ -248,6 +249,26 @@ main = hspec $ do
     it "round trips i64 immediates" $ property $ withMaxSuccess 1000 $
       \n -> constantRoundTrip I64 (I64Const n) (toInteger n)
   run <- runIO (lookupEnv "WASM_INTEGRATION")
+  describe "JavaScript ABI" $ do
+    it "rejects a v128 crossing the JS boundary" $ do
+      m <- checked (Module [] [Function (Signature [V128] Nothing) [] []] [Export "bad" (FuncIdx 0)])
+      JS.manifest m `shouldBe` Left (JS.UnsupportedBoundaryType "bad" V128)
+    it "rejects conflicting host declarations" $ do
+      let host t = Import "host" "x" (Signature [t] Nothing)
+      m <- checked (Module [host I32,host I64] [] [])
+      JS.manifest m `shouldBe` Left (JS.AmbiguousImport "host" "x")
+    it "allows internal GC and exported scalars" $ do
+      v <- gcExample
+      JS.manifest v `shouldSatisfy` either (const False) (T.isInfixOf "apply")
+  when (run == Just "1") $ it "checks both directions of the JavaScript FFI in Node" $ do
+    m <- B.readFile "test/golden/ffi.wat" >>= either (fail . show) checked . parseWatBytes
+    decode (encode m) `shouldBe` Right (toModule m)
+    parseWat (renderWat m) `shouldBe` Right (toModule m)
+    abi <- either (fail . show) pure (JS.manifest m)
+    callProcess "node" ["test/ffi.mjs",show (B.unpack (encode m)),T.unpack abi]
+    browsers <- lookupEnv "WASM_BROWSERS"
+    when (browsers == Just "1") $
+      callProcess "node" ["test/browser.cjs",show (B.unpack (encode m)),T.unpack abi]
   case run of
     Just "1" -> it "executes both encodings in Node and compares with WABT" integration
     _ -> pure ()

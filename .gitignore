@@ -5,3 +5,5 @@ dist-newstyle/
 *.o
 add.wasm
 canopy.wasm
+node_modules/
+__pycache__/

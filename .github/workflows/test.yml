@@ -37,10 +37,15 @@ jobs:
           echo "$RUNNER_TEMP/wasmtime-v52.0.1-x86_64-linux" >> "$GITHUB_PATH"
       - name: Install WABT
         run: sudo apt-get update && sudo apt-get install -y wabt
+      - name: Install browser test drivers
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.62.1
+          ./node_modules/.bin/playwright install --with-deps chromium firefox --only-shell
       - name: Run unit, property, golden and execution tests
         env:
           WASM_INTEGRATION: '1'
           WASM_TOOLS: '1'
+          WASM_BROWSERS: '1'
         run: stack --system-ghc --no-install-ghc test --ghc-options=-Werror
       - name: Check example output
         run: |
