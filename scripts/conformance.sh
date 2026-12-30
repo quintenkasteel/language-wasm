@@ -7,4 +7,5 @@ echo "84c1c529561c0cfc3b2bdc96eca8d98f6b275e6d9d82e90641313750338beb8a  $tmp/spe
 mkdir "$tmp/core"
 tar xzf "$tmp/spec.tgz" -C "$tmp/core" --strip-components=3 --wildcards '*/test/core/*.wast'
 python3 scripts/spec.py "$tmp/core" "$tmp/modules" > "$tmp/manifest"
-stack exec wasm-conformance -- "$tmp/manifest"
+stack --system-ghc run wasm-conformance -- "$tmp/manifest" "$tmp/rebuilt"
+python3 scripts/runtime.py "$tmp/modules" "$tmp/rebuilt"

@@ -1,10 +1,10 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Language.WebAssembly.Parser (parseWat, parseWatBytes, parseWatString, WatError (..)) where
+module Language.WebAssembly.Parser (parseWat, parseWatBytes, parseWatString, WatError (..), Node (..), parseTree) where
 
 import Control.Monad (unless, when)
 import Data.Bits (shiftL)
 import qualified Data.ByteString as B
-import Data.Char (digitToInt, isDigit)
+import Data.Char (chr, digitToInt, isDigit)
 import Data.List (stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
@@ -20,7 +20,7 @@ import Text.Parsec.String (Parser)
 import Text.Read (readMaybe)
 
 data WatError = SyntaxError String | ResolveError String deriving (Eq, Show)
-data Node = A String | Q B.ByteString | L [Node] deriving (Eq, Show)
+data Node = A String | Q B.ByteString | QuotedId B.ByteString | L [Node] deriving (Eq, Show)
 type Result = Either String
 type Names = M.Map String Word32
 
@@ -31,11 +31,17 @@ parseWat :: Text -> Either WatError Module
 parseWat = parseWatString . T.unpack
 
 parseWatString :: String -> Either WatError Module
-parseWatString input
+parseWatString input = parseSyntax input >>= either (Left . ResolveError) Right . resolve
+
+parseTree :: Text -> Either WatError Node
+parseTree = parseSyntax . T.unpack
+
+parseSyntax :: String -> Either WatError Node
+parseSyntax input
   | length input > 4194304 = Left (SyntaxError "input exceeds 4M characters")
   | otherwise = case parse (spacesAndComments *> node 0 <* eof) "module.wat" input of
       Left err -> Left (SyntaxError (show err))
-      Right tree -> either (Left . ResolveError) Right (resolve tree)
+      Right tree -> Right tree
 
 spacesAndComments :: Parser ()
 spacesAndComments = skipMany (skipMany1 space <|> line <|> block)
@@ -46,14 +52,20 @@ spacesAndComments = skipMany (skipMany1 space <|> line <|> block)
 node :: Int -> Parser Node
 node depth
   | depth > 256 = fail "nesting limit"
-  | otherwise = (list <|> literal <|> atom) <* spacesAndComments
+  | otherwise = (list <|> try (char '$' *> (QuotedId <$> literal)) <|> (Q <$> literal) <|> atom) <* spacesAndComments
   where
     list = L <$> between (char '(' *> spacesAndComments) (char ')') (many (node (depth+1)))
     atom = A <$> many1 (noneOf "()\"; \t\r\n")
-    literal = Q . B.concat <$> between (char '"') (char '"') (many byte)
+    literal = B.concat <$> between (char '"') (char '"') (many byte)
     byte = (char '\\' *> escaped) <|> (UTF8.encodeUtf8 . T.singleton <$> noneOf "\\\"\r\n")
     escaped = (B.singleton . fromIntegral . fromEnum <$> choice
       [char 'n' >> pure '\n',char 'r' >> pure '\r',char 't' >> pure '\t',oneOf "\\\"'"])
+      <|> do
+        digits <- between (string "u{") (char '}') (many1 hexDigit)
+        case readMaybe ("0x" ++ digits) :: Maybe Integer of
+          Just n | n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ->
+            pure (UTF8.encodeUtf8 (T.singleton (chr (fromInteger n))))
+          _ -> fail "invalid Unicode scalar"
       <|> do
         h <- digitToInt <$> hexDigit
         l <- digitToInt <$> hexDigit

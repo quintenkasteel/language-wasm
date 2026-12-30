@@ -12,6 +12,7 @@ import Language.WebAssembly
 import Language.WebAssembly.Numeric (operators, accessInfo)
 import qualified Data.Map.Strict as Map
 import qualified Language.WebAssembly.SIMD as V
+import qualified Language.WebAssembly.Syntax as S
 import System.Environment (lookupEnv)
 import System.Process (callProcess)
 import Test.Hspec
@@ -42,6 +43,18 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "structured WAT" $ do
+    it "keeps quoted identifiers attached to their dollar sign" $
+      (S.parseTree "(module (func $\"a\\u{20}b\"))" >>= \tree ->
+        either (Left . SyntaxError . show) Right (S.renderTree tree))
+        `shouldBe` Right "(module (func $\"a b\"))"
+    it "prevents a malformed atom from injecting a sibling" $
+      S.renderTree (S.A "x) (func") `shouldSatisfy` isLeft
+    it "preserves arbitrary byte strings" $ property $ \xs ->
+      let n = S.Q (B.pack xs)
+      in case S.renderTree n of
+           Right s -> S.parseTree s == Right n
+           Left _ -> False
   describe "compiler API" $ do
     let sig = Signature [I32] (Just I32)
         host = ("host",Import "env" "host" sig)
