@@ -9,6 +9,7 @@ import qualified Data.Int
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import qualified Data.Sequence as Seq
+import qualified Data.Set as S
 import Language.WebAssembly.AST
 
 data Value = Scalar [Instruction] | Object [Value] | Null | Target FuncIdx
@@ -146,7 +147,7 @@ specialize (ModuleWith res imports fs exports) =
 -- | Replace a fresh record stored at function scope when its only
 -- subsequent uses are reads of individual fields. Values stay in the
 -- original evaluation order, including effectful field initializers.
--- Reject aliases, writes and any other use of the reference.
+-- Follow straight-line copies. Reject writes and any other use of the reference.
 scalarReplace :: Module -> Module
 scalarReplace (ModuleWith r imports fs exports) =
   ModuleWith r imports (map change fs) exports
@@ -180,18 +181,22 @@ scalarReplace (ModuleWith r imports fs exports) =
     binding _ _ = Nothing
 
 projections :: LocalIdx -> TypeIdx -> Seq.Seq LocalIdx -> [Instruction] -> Maybe [Instruction]
-projections ref ty slots = walk
+projections ref ty slots = walk True (S.singleton ref)
   where
-    walk [] = Just []
-    walk (LocalGet i:StructGet t field:rest)
-      | i == ref && t == ty = do
+    -- A copy must dominate every later use. Nested scopes can observe
+    -- aliases but cannot introduce them across joins or loop back edges.
+    walk _ _ [] = Just []
+    walk True refs (LocalGet i:LocalSet j:rest)
+      | S.member i refs = walk True (S.insert j refs) rest
+    walk top refs (LocalGet i:StructGet t field:rest)
+      | S.member i refs && t == ty = do
           slot <- Seq.lookup (fromIntegral field) slots
-          (LocalGet slot :) <$> walk rest
-    walk (op:rest) = (:) <$> check op <*> walk rest
-    check (LocalGet i) | i == ref = Nothing
-    check (LocalSet i) | i == ref = Nothing
-    check (LocalTee i) | i == ref = Nothing
-    check (BlockSig t xs) = BlockSig t <$> walk xs
-    check (LoopSig t xs) = LoopSig t <$> walk xs
-    check (IfSig t xs ys) = IfSig t <$> walk xs <*> walk ys
-    check op = Just op
+          (LocalGet slot :) <$> walk top refs rest
+    walk top refs (op:rest) = (:) <$> check refs op <*> walk top refs rest
+    check refs (LocalGet i) | S.member i refs = Nothing
+    check refs (LocalSet i) | S.member i refs = Nothing
+    check refs (LocalTee i) | S.member i refs = Nothing
+    check refs (BlockSig t xs) = BlockSig t <$> walk False refs xs
+    check refs (LoopSig t xs) = LoopSig t <$> walk False refs xs
+    check refs (IfSig t xs ys) = IfSig t <$> walk False refs xs <*> walk False refs ys
+    check _ op = Just op

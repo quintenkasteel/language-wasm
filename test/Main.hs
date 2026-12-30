@@ -9,6 +9,7 @@ import qualified Language.WebAssembly.Core as Core
 import qualified Language.WebAssembly.Core.AST as W
 import qualified Language.WebAssembly.JavaScript as JS
 import qualified Language.WebAssembly.Compiler as C
+import qualified Language.WebAssembly.Pipeline as P
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
 import Language.WebAssembly
@@ -69,7 +70,7 @@ checkReuse a b takeLeft overwrite =
         (If Nothing yes no,n:ns) -> foldM eval (env,ns) (if n == 0 then no else yes)
         _ -> Nothing
       expected = Just [a*b + (if takeLeft && overwrite then a*b else a)*b]
-  in case fmap toModule (validate m >>= optimizeWith [ReuseExpressions,FuseLocals]) of
+  in case fmap toModule (validate m >>= optimizeWith [ValueNumbering,ReuseExpressions,FuseLocals]) of
     Right (Module _ [Function _ _ ops] _) -> evaluate code == expected && evaluate ops == expected
     _ -> False
 
@@ -118,6 +119,51 @@ main = hspec $ do
     it "keeps loop-carried inputs and multiply assigned destinations inside" $ do
       let changed i = [Loop Nothing (save ++ [LocalGet y,If Nothing (write i) []]),LocalGet z]
       mapM_ (\i -> verify HoistInvariants (changed i) (changed i)) [x,y,z]
+    it "numbers a copied operand even after the original is overwritten" $ do
+      let code = [LocalGet x,LocalSet z] ++ productOps ++ [LocalSet x]
+      verify ValueNumbering (code ++ [LocalGet y,LocalGet z,I32Mul]) (code ++ [LocalGet x])
+    it "meets equivalent values from different paths" $ do
+      let branch = [LocalGet x,LocalSet z,LocalGet y,LocalGet z,I32Mul,LocalSet z]
+          code = [LocalGet x,If Nothing branch save]
+      verify ValueNumbering (code ++ productOps) (code ++ saved)
+    it "invalidates values across loop writes, branch exits and unequal joins" $ do
+      let loop = Loop Nothing (productOps ++ [Drop] ++ write y ++ [LocalGet x,BrIf (LabelIdx 0)])
+          exits = [LocalGet x,If Nothing ([Br (LabelIdx 0)] ++ save) save]
+          paths = save ++ [LocalGet x,If Nothing (write z) []]
+      mapM_ (\prefix -> let ops = prefix ++ productOps in verify ValueNumbering ops ops)
+        [save ++ [loop],exits,paths]
+  describe "collection fusion and memory layout" $ do
+    let unary ops = C.Procedure "f" [("x",I32)] (Just I32) [] (C.Get "x":map C.Emit ops)
+        plus = C.Procedure "add" [("a",I32),("b",I32)] (Just I32) []
+          [C.Get "b",C.Get "a",C.Emit I32Add]
+        fuseMap ops = P.fuse False "run" (P.MapEach (unary ops) P.Input) plus
+        valid p = C.compileFast (C.Program emptyResources{memory=Just (Limits 1 Nothing)}
+                   [] [p] [("run","run")] [])
+        cols = [("tag",P.Unsigned8),("score",P.Signed16),("id",P.Word64Field)]
+    it "recognizes a chain of native callbacks in source order" $ do
+      let source = P.FilterEach (unary [I32Const 7,I32GtS])
+                 (P.MapEach (unary [I32Const 2,I32Mul,I32Const 1,I32Add]) P.Input)
+          expected = P.foldPackedSIMD "run" (0::Int32) [P.MultiplyBy 2,P.AddBy 1,P.KeepAbove 7] P.Sum
+      P.fuse True "run" source plus `shouldBe` Just expected
+      valid expected `shouldSatisfy` (not . isLeft)
+    it "refuses traps, effectful callbacks and incompatible reducers" $ do
+      mapM_ (\ops -> fuseMap ops `shouldBe` Nothing)
+        [[I32Const 0,I32DivS],[Call (FuncIdx 0)],[I64Const 0,I64Add]]
+      P.fuse True "run" P.Input (unary []) `shouldBe` Nothing
+    it "projects narrow columns from packed and aligned records" $ do
+      let check packed size offset alignment = do
+            Just l <- pure (P.layout packed cols)
+            P.strideBytes l `shouldBe` size
+            P.columnOffset l "score" `shouldBe` Just offset
+            Just proc <- pure (P.foldColumn "run" (0::Int32) l "score" [] P.Sum)
+            let loads = [m | C.Repeat _ _ body <- C.statements proc,C.Emit (Access Load16S m) <- body]
+            loads `shouldBe` [MemArg alignment offset]
+            valid proc `shouldSatisfy` (not . isLeft)
+            P.foldColumn "run" (0::Int32) l "id" [] P.Sum `shouldBe` Nothing
+      check True 11 1 0
+      check False 16 2 1
+      P.layout True [] `shouldBe` Nothing
+      P.layout False (cols ++ cols) `shouldBe` Nothing
   describe "record scalar replacement" $ do
     let t = TypeIdx 0
         r = emptyResources{recTypes=[Struct [Field I32 True,Field I64 False]]}
@@ -138,6 +184,17 @@ main = hspec $ do
       let cases = [[get,Drop],[get,I32Const 42,StructSet t 0],[RefNull t,LocalSet ref]]
           unchanged ops = let m = build [] (prefix ++ ops ++ readField) in run m `shouldBe` Right m
       mapM_ unchanged cases
+    it "follows copies into nested reads but preserves escaping aliases" $ do
+      let alias = LocalIdx 1
+          ls = [Ref Nullable t]
+          copy = prefix ++ [get,LocalSet alias]
+          arm = [LocalGet alias,StructGet t 0]
+          reduced = [LocalGet (LocalIdx 2)]
+          choose xs = [I32Const 1,If (Just I32) xs xs]
+          escape = build ls (copy ++ [LocalGet alias,Drop] ++ arm)
+      run (build ls (copy ++ choose arm)) `shouldBe` Right (build (ls ++ [I32,I64])
+        (args ++ [LocalSet (LocalIdx 3),LocalSet (LocalIdx 2)] ++ choose reduced))
+      run escape `shouldBe` Right escape
   describe "release function merging" $ do
     let proc name = C.Procedure name [] Nothing []
         helper name = proc name [C.Emit Unreachable]

@@ -86,7 +86,7 @@ compileOptimized = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeG
 compileFast :: Program -> Either LinkError Artifact
 compileFast = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeGC,FoldIntegers,
                            ScalarReplace,FastForward,VectorizeScans,TailLoops,InlineSmall,
-                           HoistInvariants,ReuseExpressions,FuseLocals,FoldIntegers]
+                           HoistInvariants,ValueNumbering,ReuseExpressions,FuseLocals,FoldIntegers]
 
 -- | Apply the throughput preset, remove unreachable definitions, merge
 -- identical private functions and omit debug names. Only live symbols
