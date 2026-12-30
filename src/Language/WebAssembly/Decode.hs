@@ -160,10 +160,15 @@ getModule = do
   end <- isEmpty
   tag <- if end then pure 0 else lookAhead getWord8
   entry <- if tag == 8 then Just <$> (expect 8 >> sized (FuncIdx <$> u32)) else pure Nothing
-  elems <- section 9 ((,) <$> offset <*> vec (FuncIdx <$> u32))
+  entries9 <- section 9 $ do
+    tag9 <- lookAhead getWord8
+    if tag9 == 3 then expect 3 >> expect 0 >> Left <$> vec (FuncIdx <$> u32)
+      else Right <$> ((,) <$> offset <*> vec (FuncIdx <$> u32))
+  let declared = concat [fs | Left fs <- entries9]
+      elems = [pair | Right pair <- entries9]
   bodies <- section 10 (sized (getBody signature))
   bytes <- section 11 ((,) <$> offset <*> (count 16777216 >>= getByteString))
-  let res = Resources explicit mem tableLimits gs entry elems bytes
+  let res = Resources explicit mem tableLimits gs entry declared elems bytes
   skipCustom
   done <- isEmpty
   unless done (fail "unexpected section")

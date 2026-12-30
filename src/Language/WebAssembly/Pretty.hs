@@ -69,6 +69,7 @@ renderWat checked = "(module" <> groupTypes <> foldMap imp imports <> resources 
     func (FuncIdx i) = number i
     offset n = " (i32.const " <> number n <> ")"
     initial = foldMap (\i -> "\n  (start " <> func i <> ")") (start res)
+      <> (if null (declaredFunctions res) then "" else "\n  (elem declare func " <> T.unwords (map func (declaredFunctions res)) <> ")")
       <> foldMap (\(n,fs) -> "\n  (elem" <> offset n <> " func" <> foldMap ((" " <>) . func) fs <> ")") (elements res)
       <> foldMap (\(n,bs) -> "\n  (data" <> offset n <> " \"" <> T.concat (map hex (B.unpack bs)) <> "\")") (segments res)
     hex b = "\\" <> T.justifyRight 2 '0' (T.pack (showHex b ""))

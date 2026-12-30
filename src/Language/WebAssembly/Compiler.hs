@@ -1,0 +1,141 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | Two-pass linker for compiler backends. Symbols are module-local. Imports
+-- precede definitions even when a caller references a later definition.
+module Language.WebAssembly.Compiler
+  ( Program (..), Procedure (..), Statement (..), SourceSpan (..), LinkError (..)
+  , Artifact (..), compile, compileOptimized, compileWith
+  ) where
+
+import Control.Monad (foldM)
+import qualified Data.ByteString as B
+import qualified Data.Map.Strict as M
+import qualified Data.Set as S
+import Data.Text (Text)
+import Data.Word (Word32)
+import Language.WebAssembly.AST
+import Language.WebAssembly.Binary (encodeNamed)
+import Language.WebAssembly.Optimize (Pass (..), optimizeWith)
+import Language.WebAssembly.Pretty (renderWat)
+import Language.WebAssembly.Validate
+
+data SourceSpan = SourceSpan FilePath Int Int Int Int deriving (Eq,Show)
+
+data Program = Program
+  { resources :: Resources
+  , hostFunctions :: [(Text,Import)]
+  , procedures :: [Procedure]
+  , publicFunctions :: [(Text,Text)] -- ^ (external name, internal symbol)
+  , resourceExports :: [Export]
+  } deriving (Eq,Show)
+
+data Procedure = Procedure
+  { symbol :: Text
+  , parameters :: [(Text,ValueType)]
+  , returns :: Maybe ValueType
+  , variables :: [(Text,ValueType)]
+  , statements :: [Statement]
+  } deriving (Eq,Show)
+
+data Statement
+  = Emit Instruction
+  | Get Text | Set Text | Tee Text
+  | Invoke Text | TailInvoke Text | FunctionRef Text
+  | Scope Text (Maybe ValueType) [Statement]
+  | Repeat Text (Maybe ValueType) [Statement]
+  | Choose (Maybe ValueType) [Statement] [Statement]
+  | Jump Text | JumpIf Text
+  | Located SourceSpan Statement
+  deriving (Eq,Show)
+
+data LinkError
+  = DuplicateSymbol Text
+  | UnknownSymbol Text
+  | InProcedure Text (Maybe SourceSpan) LinkError
+  | ValidationFailed ValidationError
+  deriving (Eq,Show)
+
+data Artifact = Artifact
+  { validated :: ValidatedModule
+  , wasm :: B.ByteString
+  , wat :: Text
+  , functionIndices :: M.Map Text FuncIdx
+  } deriving (Eq,Show)
+
+type Symbols = M.Map Text Word32
+
+allocate :: [Text] -> Either LinkError Symbols
+allocate = foldM add M.empty . zip [0..]
+  where
+    add acc (i,n)
+      | M.member n acc = Left (DuplicateSymbol n)
+      | otherwise = Right (M.insert n i acc)
+
+lookupSymbol :: Symbols -> Text -> Either LinkError Word32
+lookupSymbol env n = maybe (Left (UnknownSymbol n)) Right (M.lookup n env)
+
+compile :: Program -> Either LinkError Artifact
+compile = compileWith []
+
+compileOptimized :: Program -> Either LinkError Artifact
+compileOptimized = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,FoldIntegers]
+
+compileWith :: [Pass] -> Program -> Either LinkError Artifact
+compileWith passes program = do
+  let hosts = hostFunctions program
+      defs = procedures program
+      names = map fst hosts ++ map symbol defs
+  env <- allocate names
+  fs <- traverse (lower env) defs
+  let public (n,key) = Export n . FuncIdx <$> lookupSymbol env key
+  exports <- traverse public (publicFunctions program)
+  let res = resources program
+      refs (RefFunc i) = [i]
+      refs (Block _ ops) = concatMap refs ops
+      refs (Loop _ ops) = concatMap refs ops
+      refs (If _ yes no) = concatMap refs (yes ++ no)
+      refs _ = []
+      used = S.fromList (concat [concatMap refs ops | Function _ _ ops <- fs])
+      known = S.fromList (declaredFunctions res ++ [i | Export _ i <- exports] ++ concatMap snd (elements res))
+      implicit = S.toAscList (S.difference used known)
+      linked = res {declaredFunctions = declaredFunctions res ++ implicit}
+      m = ModuleWith linked (map snd hosts) fs (exports ++ resourceExports program)
+      diagnostic e@(At (FuncIdx i) pc _) =
+        case drop (fromIntegral i - length hosts) defs of
+          f:_ -> InProcedure (symbol f) (location (drop pc (statements f))) (ValidationFailed e)
+          [] -> ValidationFailed e
+      diagnostic e = ValidationFailed e
+      location (Located spanInfo _:_) = Just spanInfo
+      location _ = Nothing
+  v <- either (Left . diagnostic) Right (validate m)
+  out <- if null passes then pure v else either (Left . ValidationFailed) Right (optimizeWith passes v)
+  pure (Artifact out (encodeNamed names out) (renderWat out) (M.map FuncIdx env))
+
+lower :: Symbols -> Procedure -> Either LinkError Function
+lower funcs proc = do
+  let ps = parameters proc
+      ls = variables proc
+      sig = Signature (map snd ps) (returns proc)
+  locals <- either (Left . InProcedure (symbol proc) Nothing) Right (allocate (map fst (ps ++ ls)))
+  ops <- traverse (emit locals [] Nothing) (statements proc)
+  pure (Function sig (map snd ls) ops)
+  where
+    emit locals labels origin stmt =
+      let resolve e n = either (Left . InProcedure (symbol proc) origin) Right (lookupSymbol e n)
+          fn n = FuncIdx <$> resolve funcs n
+          local n = LocalIdx <$> resolve locals n
+          target n = LabelIdx <$> resolve (M.fromList [(k,i) | (i,Just k) <- reverse (zip [0..] labels)]) n
+          inner key = traverse (emit locals (key:labels) origin)
+      in case stmt of
+        Emit op -> pure op
+        Get n -> LocalGet <$> local n
+        Set n -> LocalSet <$> local n
+        Tee n -> LocalTee <$> local n
+        Invoke n -> Call <$> fn n
+        TailInvoke n -> ReturnCall <$> fn n
+        FunctionRef n -> RefFunc <$> fn n
+        Scope key t body -> Block t <$> inner (Just key) body
+        Repeat key t body -> Loop t <$> inner (Just key) body
+        Choose t yes no -> If t <$> inner Nothing yes <*> inner Nothing no
+        Jump n -> Br <$> target n
+        JumpIf n -> BrIf <$> target n
+        Located info op -> emit locals labels (Just info) op

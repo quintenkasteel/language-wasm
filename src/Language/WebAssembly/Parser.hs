@@ -137,9 +137,13 @@ resolve (L (A "module":nodes)) = do
   tab <- optionalOne tableLimits (find "table")
   gs <- mapM global (find "global")
   entry <- optionalOne (startFunc env) (find "start")
-  es <- mapM (element env) (find "elem")
+  let isDecl (A "declare":_) = True
+      isDecl _ = False
+      elems = find "elem"
+  decls <- concat <$> mapM (declaration env) (filter isDecl elems)
+  es <- mapM (element env) (filter (not . isDecl) elems)
   ds <- mapM dat (find "data")
-  let res = Resources explicit mem tab gs entry es ds
+  let res = Resources explicit mem tab gs entry decls es ds
   pure (ModuleWith res imports (map fst defs) (concatMap snd defs ++ ex))
   where
     optionalOne _ [] = Right Nothing
@@ -180,6 +184,8 @@ resolve (L (A "module":nodes)) = do
         [op] -> Global <$> value t <*> pure mut <*> pure op
         _ -> Left "bad initializer"
     global _ = Left "invalid global"
+    declaration env (A "declare":A "func":ns) = mapM (ref env) ns
+    declaration _ _ = Left "bad declarative element"
     element env (L [A "i32.const",A off]:A "func":ns) =
       (,) <$> integer 32 off <*> mapM (ref env) ns
     element _ _ = Left "bad element"

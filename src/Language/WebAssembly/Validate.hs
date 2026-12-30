@@ -50,6 +50,7 @@ validate m@(ModuleWith res imports functions exports) = do
   mapM_ (limits maxBound) (table res)
   when (isNothing (memory res) && not (null (segments res))) (invalid "data needs memory")
   when (isNothing (table res) && not (null (elements res))) (invalid "elements need table")
+  when (any (isNothing . known) (declaredFunctions res)) (invalid "undefined declared function")
   forM_ (elements res) $ \(_,fs) -> when (any (isNothing . known) fs) (invalid "unknown element")
   forM_ (start res) $ \i -> unless (known i == Just (Signature [] Nothing)) (invalid "invalid start")
   forM_ (globals res) $ \(Global t _ op) -> case (t,op) of
@@ -64,7 +65,7 @@ validate m@(ModuleWith res imports functions exports) = do
   where
     localTypes (Function _ ts _) = ts
     anyNonDefault = any (not . defaultable)
-    declared = Set.fromList ([i | Export _ i <- exports] ++ concatMap snd (elements res))
+    declared = Set.fromList (declaredFunctions res ++ [i | Export _ i <- exports] ++ concatMap snd (elements res))
     signatures = Seq.fromList ([s | Import _ _ s <- imports] ++ [s | Function s _ _ <- functions])
     checkExport names ex = do
       let verify n ok err = if ok then pure n else Left err

@@ -4,3 +4,4 @@ dist-newstyle/
 *.hi
 *.o
 add.wasm
+canopy.wasm

@@ -5,7 +5,7 @@ synopsis: Validate and emit integer WebAssembly modules
 category: Language
 build-type: Simple
 license: NONE
-extra-source-files: scripts/spec.py, scripts/conformance.sh, README.md, test/golden/add.wat, test/golden/gc.wat, test/runtime.mjs
+extra-source-files: canopy/run.mjs, scripts/spec.py, scripts/conformance.sh, README.md, test/golden/add.wat, test/golden/gc.wat, test/runtime.mjs
 
 common defaults
   default-language: Haskell2010
@@ -21,6 +21,7 @@ library
     Language.WebAssembly
     Language.WebAssembly.AST
     Language.WebAssembly.Core
+    Language.WebAssembly.Compiler
     Language.WebAssembly.Optimize
     Language.WebAssembly.Numeric
     Language.WebAssembly.SIMD
@@ -46,5 +47,11 @@ executable wasm-example
 executable wasm-conformance
   import: defaults
   hs-source-dirs: conformance
+  main-is: Main.hs
+  build-depends: language-wasm
+
+executable canopy-example
+  import: defaults
+  hs-source-dirs: canopy
   main-is: Main.hs
   build-depends: language-wasm

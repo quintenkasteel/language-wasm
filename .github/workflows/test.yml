@@ -42,3 +42,10 @@ jobs:
           wasm-validate add.wasm
       - name: Check Core 3.0 module validation corpus
         run: bash scripts/conformance.sh
+      - name: Run Canopy backend example
+        run: |
+          stack exec canopy-example > canopy.wat
+          wasm-tools validate --features=-all,wasm3 --validate-custom canopy.wasm
+          wasm-tools parse canopy.wat -o rebuilt.wasm
+          wasm-tools validate --features=-all,wasm3 rebuilt.wasm
+          node canopy/run.mjs

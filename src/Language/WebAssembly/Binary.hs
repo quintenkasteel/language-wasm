@@ -1,4 +1,4 @@
-module Language.WebAssembly.Binary (encode, decode, DecodeError (..)) where
+module Language.WebAssembly.Binary (encode, encodeNamed, decode, DecodeError (..)) where
 
 import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
@@ -7,6 +7,7 @@ import qualified Data.ByteString.Lazy as L
 import Data.Maybe (maybeToList)
 import Data.List (group, mapAccumL)
 import qualified Data.Map.Strict as Map
+import Data.Text (Text)
 import qualified Data.Text.Encoding as Text
 import Data.Word (Word8)
 import Language.WebAssembly.AST
@@ -71,7 +72,7 @@ encode checked = L.toStrict . toLazyByteString $ mconcat
   , section 6 putGlobal (globals res)
   , section 7 putExport exports
   , maybe mempty (\i -> word8 8 <> sized (func i)) (start res)
-  , section 9 (\(n,fs) -> offset n <> vector func fs) (elements res)
+  , section 9 id (declarations ++ [offset n <> vector func fs | (n,fs) <- elements res])
   , section 10 putFunction functions
   , section 11 (\(n,bs) -> offset n <> sized (byteString bs)) (segments res)
   ]
@@ -86,6 +87,7 @@ encode checked = L.toStrict . toLazyByteString $ mconcat
       If _ xs ys -> concatMap indirect (xs ++ ys)
       _ -> []
     limits (Limits lo hi) = word8 (maybe 0 (const 1) hi) <> unsigned lo <> foldMap unsigned hi
+    declarations = [word8 3 <> word8 0 <> vector func fs | let fs = declaredFunctions res, not (null fs)]
     func (FuncIdx i) = unsigned i
     emit = instruction typeIds
     offset n = word8 0 <> emit (I32Const n) <> word8 11
@@ -165,3 +167,12 @@ instruction ids op = case op of
     blockType = maybe (word8 0x40) value
     body xs = foldMap emit xs <> word8 11
     label (LabelIdx i) = unsigned i
+
+-- | Attach a standard name section in function index order, including imports.
+encodeNamed :: [Text] -> ValidatedModule -> B.ByteString
+encodeNamed names m = encode m <> L.toStrict (toLazyByteString custom)
+  where
+    ModuleWith _ imports fs _ = toModule m
+    entries = zip [0::Int ..] (take (length imports + length fs) names)
+    put (i,n) = unsigned i <> sized (byteString (Text.encodeUtf8 n))
+    custom = word8 0 <> sized (byteString (B.pack [4,110,97,109,101]) <> section 1 put entries)

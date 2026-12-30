@@ -5,6 +5,7 @@ import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Control.Monad (when)
 import qualified Language.WebAssembly.Core as Core
+import qualified Language.WebAssembly.Compiler as C
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
 import Language.WebAssembly
@@ -41,6 +42,30 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "compiler API" $ do
+    let sig = Signature [I32] (Just I32)
+        host = ("host",Import "env" "host" sig)
+        fn n body = C.Procedure n [("x",I32)] (Just I32) [] body
+        program defs = C.Program emptyResources [host] defs [("main","main")] []
+        origin = C.SourceSpan "Main.canopy" 10 5 10 12
+    it "resolves forward calls after imports and writes names" $ do
+      let defs = [fn "main" [C.Get "x",C.Invoke "later"],fn "later" [C.Get "x",C.TailInvoke "host"]]
+      out <- either (fail . show) pure (C.compile (program defs))
+      Map.lookup "later" (C.functionIndices out) `shouldBe` Just (FuncIdx 2)
+      decode (C.wasm out) `shouldBe` Right (toModule (C.validated out))
+      parseWat (C.wat out) `shouldBe` Right (toModule (C.validated out))
+    it "preserves source locations in stack errors" $
+      C.compile (program [fn "main" [C.Located origin (C.Emit I32Add)]])
+        `shouldBe` Left (C.InProcedure "main" (Just origin) (C.ValidationFailed (At (FuncIdx 1) 0 Underflow)))
+    it "rejects duplicate names" $
+      C.compile (program [fn "host" []]) `shouldBe` Left (C.DuplicateSymbol "host")
+    it "diagnoses missing symbols" $
+      C.compile (program [fn "main" [C.Located origin (C.Invoke "absent")]])
+        `shouldBe` Left (C.InProcedure "main" (Just origin) (C.UnknownSymbol "absent"))
+    it "counts anonymous conditional labels" $ do
+      let body = [C.Scope "outer" Nothing [C.Get "x",C.Choose Nothing [C.Jump "outer"] []], C.Get "x"]
+      out <- either (fail . show) pure (C.compile (program [fn "main" body]))
+      C.wat out `shouldSatisfy` T.isInfixOf "br 1"
   describe "transformations" $ do
     it "folds arithmetic modulo 2^32" $ property $ withMaxSuccess 1000 $
       \a b -> let f xs = Module [] [Function (Signature [] (Just I32)) [] xs] []
@@ -261,7 +286,7 @@ resourceModule = ModuleWith res [] functions exports
     sig = Signature [I32] (Just I32)
     g = GlobalIdx 0
     res = Resources [] (Just (Limits 1 (Just 2))) (Just (Limits 1 Nothing))
-      [Global I32 True (I32Const 0)] (Just (FuncIdx 0)) [(0,[FuncIdx 1])] [(0,B.pack [255,0,1])]
+      [Global I32 True (I32Const 0)] (Just (FuncIdx 0)) [] [(0,[FuncIdx 1])] [(0,B.pack [255,0,1])]
     functions =
       [ Function (Signature [] Nothing) [] [I32Const 2,GlobalSet g]
       , Function sig [] [LocalGet (LocalIdx 0),GlobalGet g,I32Add]

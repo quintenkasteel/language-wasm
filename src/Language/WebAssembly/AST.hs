@@ -39,12 +39,13 @@ data Resources = Resources
   , table :: Maybe Limits
   , globals :: [Global]
   , start :: Maybe FuncIdx
+  , declaredFunctions :: [FuncIdx]
   , elements :: [(Int32,[FuncIdx])]
   , segments :: [(Int32,ByteString)]
   } deriving (Eq, Ord, Show)
 
 emptyResources :: Resources
-emptyResources = Resources [] Nothing Nothing [] Nothing [] []
+emptyResources = Resources [] Nothing Nothing [] Nothing [] [] []
 
 -- | Alignment is a base-two exponent. Offset is measured in bytes.
 data MemArg = MemArg Word32 Word32 deriving (Eq, Ord, Show)
