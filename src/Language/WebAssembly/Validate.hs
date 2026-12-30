@@ -4,9 +4,10 @@ module Language.WebAssembly.Validate
 import Control.Monad (foldM, forM_, unless, when)
 import qualified Data.Sequence as Seq
 import qualified Data.Set as Set
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Language.WebAssembly.AST
-import Language.WebAssembly.Numeric (numeric)
+import Language.WebAssembly.Numeric (numeric, accessInfo)
 
 newtype ValidatedModule = Checked Module deriving (Eq, Show)
 
@@ -15,7 +16,8 @@ toModule (Checked m) = m
 
 -- | Zero-based function and instruction positions. Stack top comes first.
 data ValidationError
-  = DuplicateExport Text
+  = InvalidResource String
+  | DuplicateExport Text
   | UnknownExport Text FuncIdx
   | At FuncIdx Int Problem
   | WrongResult FuncIdx [ValueType] [ValueType]
@@ -24,24 +26,46 @@ data ValidationError
 data Problem = UnknownLocal LocalIdx | UnknownFunction FuncIdx
              | Underflow | Mismatch ValueType ValueType | UnknownLabel LabelIdx
              | BadBranchTable | WrongBlockResult | InvalidTailCall | Unsupported Instruction
+             | MissingMemory | MissingTable | BadAlignment | InvalidGlobal GlobalIdx
              | Inside Int Problem deriving (Eq, Show)
 
 validate :: Module -> Either ValidationError ValidatedModule
-validate m@(Module imports functions exports) = do
+validate m@(ModuleWith res imports functions exports) = do
+  let invalid msg = Left (InvalidResource msg)
+      limits cap (Limits lo hi) = when (lo > cap || maybe False (\n -> n < lo || n > cap) hi)
+        (invalid "invalid limits")
+      known (FuncIdx i) = Seq.lookup (fromIntegral i) signatures
+  mapM_ (limits 65536) (memory res)
+  mapM_ (limits maxBound) (table res)
+  when (isNothing (memory res) && not (null (segments res))) (invalid "data needs memory")
+  when (isNothing (table res) && not (null (elements res))) (invalid "elements need table")
+  forM_ (elements res) $ \(_,fs) -> when (any (isNothing . known) fs) (invalid "unknown element")
+  forM_ (start res) $ \i -> unless (known i == Just (Signature [] Nothing)) (invalid "invalid start")
+  forM_ (globals res) $ \(Global t _ op) -> case (t,op) of
+    (I32,I32Const _) -> pure ()
+    (I64,I64Const _) -> pure ()
+    (F32,F32Const _) -> pure ()
+    (F64,F64Const _) -> pure ()
+    _ -> invalid "invalid global initializer"
   _ <- foldM checkExport Set.empty exports
   forM_ (zip [length imports ..] functions) checkFunction
   pure (Checked m)
   where
     signatures = Seq.fromList ([s | Import _ _ s <- imports] ++ [s | Function s _ _ <- functions])
-    checkExport names (Export name idx@(FuncIdx i)) = do
+    checkExport names ex = do
+      let verify n ok err = if ok then pure n else Left err
+      name <- case ex of
+        Export n idx@(FuncIdx i) -> verify n (fromIntegral i < Seq.length signatures) (UnknownExport n idx)
+        ExportMemory n -> verify n (memory res /= Nothing) (InvalidResource "missing memory")
+        ExportTable n -> verify n (table res /= Nothing) (InvalidResource "missing table")
+        ExportGlobal n (GlobalIdx i) -> verify n (fromIntegral i < length (globals res)) (InvalidResource "missing global")
       when (Set.member name names) (Left (DuplicateExport name))
-      when (fromIntegral i >= Seq.length signatures) (Left (UnknownExport name idx))
       pure (Set.insert name names)
     checkFunction (index, Function (Signature params result) locals body) = do
       let fid = FuncIdx (fromIntegral index)
           types = Seq.fromList (params ++ locals)
           expected = maybe [] pure result
-          check = frame types signatures result [result]
+          check = frame res types signatures result [result]
       case check body of
         Left (pc, problem) -> Left (At fid pc problem)
         Right (Stack dead actual) ->
@@ -71,9 +95,9 @@ pop s t = do
     Just y | t /= y -> Left (Mismatch t y)
     _ -> Right rest
 
-frame :: Seq.Seq ValueType -> Seq.Seq Signature -> Maybe ValueType -> [Maybe ValueType]
+frame :: Resources -> Seq.Seq ValueType -> Seq.Seq Signature -> Maybe ValueType -> [Maybe ValueType]
       -> [Instruction] -> Either (Int,Problem) Stack
-frame locals functions result labels body = foldM step (Stack False []) (zip [0..] body)
+frame res locals functions result labels body = foldM step (Stack False []) (zip [0..] body)
   where
     step s (pc,op) = either (Left . (,) pc) Right (effect s op)
     dead = Stack True []
@@ -83,7 +107,7 @@ frame locals functions result labels body = foldM step (Stack False []) (zip [0.
     label i@(LabelIdx n) = case drop (fromIntegral n) labels of
       t:_ -> Right t
       [] -> Left (UnknownLabel i)
-    arm target t ops = case frame locals functions result (target:labels) ops of
+    arm target t ops = case frame res locals functions result (target:labels) ops of
       Left (pc,e) -> Left (Inside pc e)
       Right (Stack d xs) -> unless (matches d (maybe [] pure t) xs) (Left WrongBlockResult)
     call s i@(FuncIdx n) tailCall = do
@@ -91,7 +115,31 @@ frame locals functions result labels body = foldM step (Stack False []) (zip [0.
       rest <- foldM pop s (reverse args)
       when (tailCall && r /= result) (Left InvalidTailCall)
       pure (if tailCall then dead else give r rest)
+    global i@(GlobalIdx n) = case drop (fromIntegral n) (globals res) of
+      g:_ -> Right g
+      [] -> Left (InvalidGlobal i)
+    mem s args r = do
+      when (isNothing (memory res)) (Left MissingMemory)
+      give r <$> foldM pop s args
     effect s op = case op of
+      GlobalGet i -> do
+        Global t _ _ <- global i
+        pure (push (Just t) s)
+      GlobalSet i -> do
+        Global t mutable _ <- global i
+        unless mutable (Left (InvalidGlobal i))
+        pop s t
+      Access a (MemArg align _) -> do
+        let (_,t,limit) = accessInfo a
+        when (align > limit) (Left BadAlignment)
+        if a >= Store32 then mem s [t,I32] Nothing else mem s [I32] (Just t)
+      MemorySize -> mem s [] (Just I32)
+      MemoryGrow -> mem s [I32] (Just I32)
+      MemoryFill -> mem s [I32,I32,I32] Nothing
+      MemoryCopy -> mem s [I32,I32,I32] Nothing
+      CallIndirect (Signature args r) -> do
+        when (isNothing (table res)) (Left MissingTable)
+        give r <$> foldM pop s (I32 : reverse args)
       I32Const _ -> pure (give (Just I32) s)
       I64Const _ -> pure (give (Just I64) s)
       F32Const _ -> pure (give (Just F32) s)

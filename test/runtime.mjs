@@ -19,6 +19,13 @@ try {
       host: { mix: (a, b) => BigInt(a) + b }
     })
     const f = instance.exports
+    if (process.argv[4] === "resources") {
+      assert.equal(f.read(), 257)
+      assert.equal(f.state.value, 2)
+      assert.equal(f.table.get(0)(40), 42)
+      assert.equal(new Uint8Array(f.mem.buffer)[4], 255)
+      continue
+    }
     assert.equal(f.mix(100), 35n)
     assert.equal(f.set(), 42)
     assert.equal(f['λ"\\\0'](), -2147483648)

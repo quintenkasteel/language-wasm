@@ -1,9 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Language.WebAssembly.Numeric (numeric, byCode, byName, operators) where
+module Language.WebAssembly.Numeric (numeric, byCode, byName, operators, accessInfo) where
 
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
-import Data.Word (Word8)
+import Data.Word (Word8, Word32)
 import Language.WebAssembly.AST
 
 -- One source of truth for the contiguous scalar numeric opcode range.
@@ -148,3 +148,30 @@ byCode = M.fromList [(code,op) | (op,code,_,_,_) <- operators]
 
 byName :: M.Map Text Instruction
 byName = M.fromList [(name,op) | (op,_,name,_,_) <- operators]
+
+-- | Mnemonic, stack value type and maximum alignment exponent.
+accessInfo :: Access -> (Text, ValueType, Word32)
+accessInfo a = case a of
+  Load32 -> ("i32.load", I32, 2)
+  Load64 -> ("i64.load", I64, 3)
+  LoadF32 -> ("f32.load", F32, 2)
+  LoadF64 -> ("f64.load", F64, 3)
+  Load8S -> ("i32.load8_s", I32, 0)
+  Load8U -> ("i32.load8_u", I32, 0)
+  Load16S -> ("i32.load16_s", I32, 1)
+  Load16U -> ("i32.load16_u", I32, 1)
+  Load64_8S -> ("i64.load8_s", I64, 0)
+  Load64_8U -> ("i64.load8_u", I64, 0)
+  Load64_16S -> ("i64.load16_s", I64, 1)
+  Load64_16U -> ("i64.load16_u", I64, 1)
+  Load64_32S -> ("i64.load32_s", I64, 2)
+  Load64_32U -> ("i64.load32_u", I64, 2)
+  Store32 -> ("i32.store", I32, 2)
+  Store64 -> ("i64.store", I64, 3)
+  StoreF32 -> ("f32.store", F32, 2)
+  StoreF64 -> ("f64.store", F64, 3)
+  Store8 -> ("i32.store8", I32, 0)
+  Store16 -> ("i32.store16", I32, 1)
+  Store64_8 -> ("i64.store8", I64, 0)
+  Store64_16 -> ("i64.store16", I64, 1)
+  Store64_32 -> ("i64.store32", I64, 2)

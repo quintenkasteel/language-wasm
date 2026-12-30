@@ -6,7 +6,7 @@ import Data.Either (isLeft)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
 import Language.WebAssembly
-import Language.WebAssembly.Numeric (operators)
+import Language.WebAssembly.Numeric (operators, accessInfo)
 import System.Environment (lookupEnv)
 import System.Process (callProcess)
 import Test.Hspec
@@ -37,6 +37,22 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "module resources" $ do
+    it "rejects memory access without a memory" $
+      buildModule [] [("f",Function (Signature [] Nothing) [] [MemorySize,Drop])]
+        `shouldBe` Left (At (FuncIdx 0) 0 MissingMemory)
+    it "rejects an oversized memory" $
+      validate (ModuleWith (emptyResources {memory = Just (Limits 65537 Nothing)}) [] [] [])
+        `shouldSatisfy` isLeft
+    it "rejects writes to immutable globals" $
+      validate (ModuleWith (emptyResources {globals = [Global I32 False (I32Const 0)]}) []
+        [Function (Signature [] Nothing) [] [I32Const 1,GlobalSet (GlobalIdx 0)]] [])
+        `shouldSatisfy` isLeft
+    it "rejects missing start functions" $
+      validate (ModuleWith (emptyResources {start = Just (FuncIdx 0)}) [] [] []) `shouldSatisfy` isLeft
+    it "round trips the resource module" $ do
+      v <- checked resourceModule
+      decode (encode v) `shouldBe` Right resourceModule
   describe "binary decoder" $ do
     let header = B.pack [0,97,115,109,1,0,0,0]
         malformed bytes = it ("rejects " ++ show bytes) $
@@ -161,3 +177,26 @@ integration = do
   m <- either (fail . show) pure (buildModule [host] (defs ++ extras))
   decode (encode m) `shouldBe` Right (toModule m)
   callProcess "node" ["test/runtime.mjs", T.unpack (renderWat m), show (B.unpack (encode m))]
+  v <- checked resourceModule
+  callProcess "node" ["test/runtime.mjs", T.unpack (renderWat v), show (B.unpack (encode v)), "resources"]
+
+resourceModule :: Module
+resourceModule = ModuleWith res [] functions exports
+  where
+    sig = Signature [I32] (Just I32)
+    g = GlobalIdx 0
+    res = Resources (Just (Limits 1 (Just 2))) (Just (Limits 1 Nothing))
+      [Global I32 True (I32Const 0)] (Just (FuncIdx 0)) [(0,[FuncIdx 1])] [(0,B.pack [255,0,1])]
+    functions =
+      [ Function (Signature [] Nothing) [] [I32Const 2,GlobalSet g]
+      , Function sig [] [LocalGet (LocalIdx 0),GlobalGet g,I32Add]
+      , Function (Signature [] (Just I32)) []
+          [I32Const 4,I32Const 0, I32Const 3,MemoryCopy,I32Const 4,
+           Access Load8U (MemArg 0 0),I32Const 0,CallIndirect sig]
+      ] ++ map access [minBound..maxBound]
+    access a = let (_,t,align) = accessInfo a
+                   args = if a >= Store32 then [I32,t] else [I32]
+                   r = if a >= Store32 then Nothing else Just t
+               in Function (Signature args r) []
+                    (zipWith (\i _ -> LocalGet (LocalIdx i)) [0..] args ++ [Access a (MemArg align 4)])
+    exports = [Export "read" (FuncIdx 2),ExportMemory "mem",ExportGlobal "state" g,ExportTable "table"]

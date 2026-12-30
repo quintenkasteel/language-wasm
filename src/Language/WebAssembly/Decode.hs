@@ -108,8 +108,18 @@ getModule = do
         maybe (fail "unknown type") pure (Seq.lookup (fromIntegral i) types)
   imports <- section 2 (Import <$> name <*> name <*> (expect 0 >> signature))
   signatures <- section 3 signature
-  exports <- section 7 (Export <$> name <*> (expect 0 >> (FuncIdx <$> u32)))
-  bodies <- section 10 (sized getBody)
+  tableLimits <- single =<< section 4 (expect 0x70 >> limits)
+  mem <- single =<< section 5 limits
+  gs <- section 6 (Global <$> val <*> flag <*> initializer)
+  exports <- section 7 getExport
+  skipCustom
+  end <- isEmpty
+  tag <- if end then pure 0 else lookAhead getWord8
+  entry <- if tag == 8 then Just <$> (expect 8 >> sized (FuncIdx <$> u32)) else pure Nothing
+  elems <- section 9 ((,) <$> offset <*> vec (FuncIdx <$> u32))
+  bodies <- section 10 (sized (getBody signature))
+  bytes <- section 11 ((,) <$> offset <*> (count 16777216 >>= getByteString))
+  let res = Resources mem tableLimits gs entry elems bytes
   skipCustom
   done <- isEmpty
   unless done (fail "unexpected section")
@@ -117,17 +127,56 @@ getModule = do
   when (sum [toInteger n | (groups,_) <- bodies, (n,_) <- groups] > 1000000)
     (fail "too many expanded locals")
   let build s (groups,ops) = Function s (concatMap (uncurry replicate) groups) ops
-  pure (Module imports (zipWith build signatures bodies) exports)
+  pure (ModuleWith res imports (zipWith build signatures bodies) exports)
 
-getBody :: Get ([(Int,ValueType)], [Instruction])
-getBody = do
+  where
+    single [] = pure Nothing
+    single [x] = pure (Just x)
+    single _ = fail "multiple tables or memories"
+    flag = getWord8 >>= \x -> case x of
+      0 -> pure False
+      1 -> pure True
+      _ -> fail "invalid flag"
+    limits = do
+      hasMax <- flag
+      lo <- u32
+      Limits lo <$> if hasMax then Just <$> u32 else pure Nothing
+    offset = expect 0 >> expect 65 >> (fromInteger <$> leb True 32) <* expect 11
+    initializer = (getWord8 >>= \b -> case b of
+      35 -> GlobalGet . GlobalIdx <$> u32
+      36 -> GlobalSet . GlobalIdx <$> u32
+      _ | b >= 40 && b <= 62 -> Access (toEnum (fromIntegral b - 40)) <$> (MemArg <$> u32 <*> u32)
+      63 -> expect 0 >> pure MemorySize
+      64 -> expect 0 >> pure MemoryGrow
+      252 -> u32 >>= \sub -> case sub of
+        10 -> expect 0 >> expect 0 >> pure MemoryCopy
+        11 -> expect 0 >> pure MemoryFill
+        _ -> fail "unsupported bulk instruction"
+      65 -> I32Const . fromInteger <$> leb True 32
+      66 -> I64Const . fromInteger <$> leb True 64
+      67 -> F32Const <$> getWord32le
+      68 -> F64Const <$> getWord64le
+      _ -> fail "unsupported initializer") <* expect 11
+    getExport = do
+      n <- name
+      b <- getWord8
+      i <- u32
+      case b of
+        0 -> pure (Export n (FuncIdx i))
+        1 | i == 0 -> pure (ExportTable n)
+        2 | i == 0 -> pure (ExportMemory n)
+        3 -> pure (ExportGlobal n (GlobalIdx i))
+        _ -> fail "unsupported export"
+
+getBody :: Get Signature -> Get ([(Int,ValueType)], [Instruction])
+getBody signature = do
   groups <- vec ((,) <$> count 1000000 <*> val)
-  ops <- instructions 0
+  ops <- instructions signature 0
   expect 11
   pure (groups,ops)
 
-instructions :: Int -> Get [Instruction]
-instructions depth
+instructions :: Get Signature -> Int -> Get [Instruction]
+instructions signature depth
   | depth > 256 = fail "control nesting limit"
   | otherwise = go 0 []
   where
@@ -142,7 +191,7 @@ instructions depth
     blockType = do
       b <- lookAhead getWord8
       if b == 0x40 then getWord8 >> pure Nothing else Just <$> val
-    nested = instructions (depth+1)
+    nested = instructions signature (depth+1)
     label = LabelIdx <$> u32
     instruction b = case b of
       0 -> pure Unreachable
@@ -160,12 +209,22 @@ instructions depth
       14 -> BrTable <$> vec label <*> label
       15 -> pure Return
       16 -> Call . FuncIdx <$> u32
+      17 -> CallIndirect <$> signature <* expect 0
       18 -> ReturnCall . FuncIdx <$> u32
       26 -> pure Drop
       27 -> pure Select
       32 -> LocalGet . LocalIdx <$> u32
       33 -> LocalSet . LocalIdx <$> u32
       34 -> LocalTee . LocalIdx <$> u32
+      35 -> GlobalGet . GlobalIdx <$> u32
+      36 -> GlobalSet . GlobalIdx <$> u32
+      _ | b >= 40 && b <= 62 -> Access (toEnum (fromIntegral b - 40)) <$> (MemArg <$> u32 <*> u32)
+      63 -> expect 0 >> pure MemorySize
+      64 -> expect 0 >> pure MemoryGrow
+      252 -> u32 >>= \sub -> case sub of
+        10 -> expect 0 >> expect 0 >> pure MemoryCopy
+        11 -> expect 0 >> pure MemoryFill
+        _ -> fail "unsupported bulk instruction"
       65 -> I32Const . fromInteger <$> leb True 32
       66 -> I64Const . fromInteger <$> leb True 64
       67 -> F32Const <$> getWord32le

@@ -1,5 +1,7 @@
+{-# LANGUAGE PatternSynonyms #-}
 module Language.WebAssembly.AST where
 
+import Data.ByteString (ByteString)
 import Data.Int (Int32, Int64)
 import Data.Text (Text)
 import Data.Word (Word32, Word64)
@@ -10,10 +12,41 @@ newtype FuncIdx = FuncIdx Word32 deriving (Eq, Ord, Show)
 data ValueType = I32 | I64 | F32 | F64 deriving (Eq, Ord, Show)
 data Signature = Signature [ValueType] (Maybe ValueType) deriving (Eq, Ord, Show)
 data Import = Import Text Text Signature deriving (Eq, Ord, Show)
-data Export = Export Text FuncIdx deriving (Eq, Ord, Show)
+newtype GlobalIdx = GlobalIdx Word32 deriving (Eq, Ord, Show)
+data Export = Export Text FuncIdx | ExportMemory Text | ExportTable Text
+            | ExportGlobal Text GlobalIdx deriving (Eq, Ord, Show)
 
 -- | Imports precede definitions in the function index space.
-data Module = Module [Import] [Function] [Export] deriving (Eq, Ord, Show)
+data Module = ModuleWith Resources [Import] [Function] [Export] deriving (Eq, Ord, Show)
+
+-- | Convenience constructor for modules without extra resources.
+pattern Module :: [Import] -> [Function] -> [Export] -> Module
+pattern Module is fs es <- ModuleWith _ is fs es where
+  Module is fs es = ModuleWith emptyResources is fs es
+{-# COMPLETE Module #-}
+
+data Limits = Limits Word32 (Maybe Word32) deriving (Eq, Ord, Show)
+data Global = Global ValueType Bool Instruction deriving (Eq, Ord, Show)
+data Resources = Resources
+  { memory :: Maybe Limits
+  , table :: Maybe Limits
+  , globals :: [Global]
+  , start :: Maybe FuncIdx
+  , elements :: [(Int32,[FuncIdx])]
+  , segments :: [(Int32,ByteString)]
+  } deriving (Eq, Ord, Show)
+
+emptyResources :: Resources
+emptyResources = Resources Nothing Nothing [] Nothing [] []
+
+-- | Alignment is a base-two exponent. Offset is measured in bytes.
+data MemArg = MemArg Word32 Word32 deriving (Eq, Ord, Show)
+data Access = Load32 | Load64 | LoadF32 | LoadF64
+  | Load8S | Load8U | Load16S | Load16U
+  | Load64_8S | Load64_8U | Load64_16S | Load64_16U | Load64_32S | Load64_32U
+  | Store32 | Store64 | StoreF32 | StoreF64 | Store8 | Store16
+  | Store64_8 | Store64_16 | Store64_32
+  deriving (Bounded, Enum, Eq, Ord, Show)
 
 -- | Parameters precede additional locals in the local index space.
 data Function = Function Signature [ValueType] [Instruction] deriving (Eq, Ord, Show)
@@ -23,6 +56,8 @@ data Instruction
   | I32Const Int32 | I64Const Int64
   | F32Const Word32 | F64Const Word64
   | Call FuncIdx | ReturnCall FuncIdx | Drop | Select | Nop | Unreachable | Return
+  | GlobalGet GlobalIdx | GlobalSet GlobalIdx | CallIndirect Signature
+  | Access Access MemArg | MemorySize | MemoryGrow | MemoryFill | MemoryCopy
   | Block (Maybe ValueType) [Instruction]
   | Loop (Maybe ValueType) [Instruction]
   | If (Maybe ValueType) [Instruction] [Instruction]

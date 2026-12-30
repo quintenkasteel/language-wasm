@@ -1,11 +1,12 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Language.WebAssembly.Pretty (renderWat) where
 
+import qualified Data.ByteString as B
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
 import Language.WebAssembly.AST
-import Language.WebAssembly.Numeric (numeric)
+import Language.WebAssembly.Numeric (numeric, accessInfo)
 import GHC.Float (castWord32ToFloat, castWord64ToDouble)
 import Data.Bits ((.&.))
 import Language.WebAssembly.Validate (ValidatedModule, toModule)
@@ -36,18 +37,45 @@ signature (Signature ps r) = types "param" ps <> types "result" (maybe [] pure r
 
 -- | Print flat WAT with numeric indices, independent of debug names.
 renderWat :: ValidatedModule -> Text
-renderWat checked = "(module" <> foldMap imp imports <> foldMap fun functions
-  <> foldMap export exports <> ")\n"
+renderWat checked = "(module" <> foldMap imp imports <> resources <> foldMap fun functions
+  <> foldMap export exports <> initial <> ")\n"
   where
-    Module imports functions exports = toModule checked
+    ModuleWith res imports functions exports = toModule checked
+    limits (Limits lo hi) = number lo <> foldMap ((" " <>) . number) hi
+    resources = foldMap (\l -> "\n  (table " <> limits l <> " funcref)") (table res)
+      <> foldMap (\l -> "\n  (memory " <> limits l <> ")") (memory res)
+      <> foldMap global (globals res)
+    global (Global t mutable initOp) =
+      let ty = T.toLower (number t)
+          spec = if mutable then "(mut " <> ty <> ")" else ty
+      in "\n  (global " <> spec <> " (" <> instruction initOp <> "))"
+    func (FuncIdx i) = number i
+    offset n = " (i32.const " <> number n <> ")"
+    initial = foldMap (\i -> "\n  (start " <> func i <> ")") (start res)
+      <> foldMap (\(n,fs) -> "\n  (elem" <> offset n <> " func" <> foldMap ((" " <>) . func) fs <> ")") (elements res)
+      <> foldMap (\(n,bs) -> "\n  (data" <> offset n <> " \"" <> T.concat (map hex (B.unpack bs)) <> "\")") (segments res)
+    hex b = "\\" <> T.justifyRight 2 '0' (T.pack (showHex b ""))
     imp (Import m n s) = "\n  (import " <> quoted m <> " " <> quoted n
       <> " (func" <> signature s <> "))"
     fun (Function s locals ops) = "\n  (func" <> signature s <> types "local" locals
       <> foldMap (("\n    " <>) . instruction) ops <> ")"
     export (Export n (FuncIdx i)) = "\n  (export " <> quoted n <> " (func " <> number i <> "))"
 
+    export (ExportMemory n) = "\n  (export " <> quoted n <> " (memory 0))"
+    export (ExportTable n) = "\n  (export " <> quoted n <> " (table 0))"
+    export (ExportGlobal n (GlobalIdx i)) = "\n  (export " <> quoted n <> " (global " <> number i <> "))"
+
 instruction :: Instruction -> Text
 instruction op = case op of
+  CallIndirect s -> "call_indirect" <> signature s
+  GlobalGet (GlobalIdx i) -> "global.get " <> number i
+  GlobalSet (GlobalIdx i) -> "global.set " <> number i
+  Access a (MemArg align off) -> let (n,_,_) = accessInfo a in
+    n <> " offset=" <> number off <> " align=" <> number ((2::Int)^align)
+  MemorySize -> "memory.size"
+  MemoryGrow -> "memory.grow"
+  MemoryCopy -> "memory.copy"
+  MemoryFill -> "memory.fill"
   Call (FuncIdx i) -> "call " <> number i
   Drop -> "drop"
   LocalGet (LocalIdx i) -> "local.get " <> number i
