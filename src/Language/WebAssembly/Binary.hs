@@ -42,6 +42,17 @@ value I32 = word8 0x7f
 value I64 = word8 0x7e
 value F32 = word8 0x7d
 value F64 = word8 0x7c
+value FuncRef = word8 0x70
+value ExternRef = word8 0x6f
+value (Ref n (TypeIdx i)) = word8 (if n == Nullable then 0x63 else 0x64) <> leb True (toInteger i)
+
+composite :: Composite -> Builder
+composite (Struct fields) = word8 0x5f <> vector field fields
+composite (Array f) = word8 0x5e <> field f
+composite (FuncType s) = signature s
+
+field :: Field -> Builder
+field (Field t mutable) = value t <> word8 (if mutable then 1 else 0)
 
 signature :: Signature -> Builder
 signature (Signature ps r) = word8 0x60 <> vector value ps <> vector value (maybe [] pure r)
@@ -50,7 +61,7 @@ signature (Signature ps r) = word8 0x60 <> vector value ps <> vector value (mayb
 encode :: ValidatedModule -> B.ByteString
 encode checked = L.toStrict . toLazyByteString $ mconcat
   [ byteString (B.pack [0,97,115,109,1,0,0,0])
-  , section 1 signature unique
+  , section 1 id (groupTypes ++ map signature unique)
   , section 2 putImport (zip imports indices)
   , section 3 unsigned (take (length functions) (drop (length imports) indices))
   , section 4 ((word8 0x70 <>) . limits) (maybeToList (table res))
@@ -77,11 +88,14 @@ encode checked = L.toStrict . toLazyByteString $ mconcat
     emit = instruction typeIds
     offset n = word8 0 <> emit (I32Const n) <> word8 11
     putGlobal (Global t mut x) = value t <> word8 (if mut then 1 else 0) <> emit x <> word8 11
-    (typeIds, indices) = mapAccumL intern Map.empty sigs
-    unique = Map.elems (Map.fromList [(i,s) | (s,i) <- Map.toList typeIds])
+    explicit = recTypes res
+    groupTypes = [word8 0x4e <> vector composite explicit | not (null explicit)]
+    declared = Map.fromList [(s,i) | (i,FuncType s) <- zip [0..] explicit]
+    (typeIds, indices) = mapAccumL intern declared sigs
+    unique = Map.elems (Map.fromList [(i,s) | (s,i) <- Map.toList typeIds, i >= length explicit])
     intern acc s = case Map.lookup s acc of
       Just i -> (acc,i)
-      Nothing -> let i = Map.size acc in (Map.insert s i acc,i)
+      Nothing -> let i = length explicit + Map.size acc - Map.size declared in (Map.insert s i acc,i)
     name = sized . byteString . Text.encodeUtf8
     putImport (Import m n _, i) = name m <> name n <> word8 0 <> unsigned i
     putExport (Export n (FuncIdx i)) = name n <> word8 0 <> unsigned i
@@ -94,6 +108,21 @@ encode checked = L.toStrict . toLazyByteString $ mconcat
 
 instruction :: Map.Map Signature Int -> Instruction -> Builder
 instruction ids op = case op of
+  RefNull (TypeIdx i) -> word8 0xd0 <> leb True (toInteger i)
+  RefIsNull -> word8 0xd1
+  RefFunc (FuncIdx i) -> word8 0xd2 <> unsigned i
+  RefAsNonNull -> word8 0xd4
+  CallRef (TypeIdx i) -> word8 20 <> unsigned i
+  ReturnCallRef (TypeIdx i) -> word8 21 <> unsigned i
+  StructNew i -> gc 0 i
+  StructNewDefault i -> gc 1 i
+  StructGet i j -> gc 2 i <> unsigned j
+  StructSet i j -> gc 5 i <> unsigned j
+  ArrayNew i -> gc 6 i
+  ArrayNewDefault i -> gc 7 i
+  ArrayGet i -> gc 11 i
+  ArraySet i -> gc 14 i
+  ArrayLen -> word8 251 <> word8 15
   GlobalGet (GlobalIdx i) -> word8 35 <> unsigned i
   GlobalSet (GlobalIdx i) -> word8 36 <> unsigned i
   Access a (MemArg align off) -> word8 (40 + fromIntegral (fromEnum a)) <> unsigned align <> unsigned off
@@ -127,6 +156,7 @@ instruction ids op = case op of
     Just (code,_,_,_) -> word8 code
     Nothing -> error "unvalidated instruction"
   where
+    gc code (TypeIdx i) = word8 251 <> word8 code <> unsigned i
     emit = instruction ids
     blockType = maybe (word8 0x40) value
     body xs = foldMap emit xs <> word8 11

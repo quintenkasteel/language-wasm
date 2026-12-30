@@ -66,7 +66,37 @@ val = getWord8 >>= \b -> case b of
   0x7e -> pure I64
   0x7d -> pure F32
   0x7c -> pure F64
+  0x70 -> pure FuncRef
+  0x6f -> pure ExternRef
+  0x63 -> Ref Nullable <$> heap
+  0x64 -> Ref NonNull <$> heap
   _ -> fail "unsupported value type"
+
+heap :: Get TypeIdx
+heap = do
+  i <- leb True 33
+  when (i < 0) (fail "unsupported abstract heap type")
+  pure (TypeIdx (fromInteger i))
+
+field :: Get Field
+field = do
+  t <- val
+  b <- getWord8
+  when (b > 1) (fail "invalid mutability")
+  pure (Field t (b == 1))
+
+composite :: Get Composite
+composite = do
+  tag <- lookAhead getWord8
+  case tag of
+    0x5f -> getWord8 >> Struct <$> vec field
+    0x5e -> getWord8 >> Array <$> field
+    _ -> FuncType <$> sig
+
+typeEntry :: Get (Either [Composite] Signature)
+typeEntry = do
+  tag <- lookAhead getWord8
+  if tag == 0x4e then getWord8 >> Left <$> vec composite else Right <$> sig
 
 sig :: Get Signature
 sig = do
@@ -102,10 +132,17 @@ getModule :: Get Module
 getModule = do
   magic <- getByteString 8
   unless (magic == B.pack [0,97,115,109,1,0,0,0]) (fail "invalid header")
-  types <- Seq.fromList <$> section 1 sig
+  entries <- section 1 typeEntry
+  let (explicit,rest) = case entries of
+        Left xs:ys -> (xs,ys)
+        _ -> ([],entries)
+      types = Seq.fromList (explicit ++ [FuncType s | Right s <- rest])
+  when (any (either (const True) (const False)) rest) (fail "multiple recursive groups")
   let signature = do
         i <- u32
-        maybe (fail "unknown type") pure (Seq.lookup (fromIntegral i) types)
+        case Seq.lookup (fromIntegral i) types of
+          Just (FuncType s) -> pure s
+          _ -> fail "unknown function type"
   imports <- section 2 (Import <$> name <*> name <*> (expect 0 >> signature))
   signatures <- section 3 signature
   tableLimits <- single =<< section 4 (expect 0x70 >> limits)
@@ -119,7 +156,7 @@ getModule = do
   elems <- section 9 ((,) <$> offset <*> vec (FuncIdx <$> u32))
   bodies <- section 10 (sized (getBody signature))
   bytes <- section 11 ((,) <$> offset <*> (count 16777216 >>= getByteString))
-  let res = Resources mem tableLimits gs entry elems bytes
+  let res = Resources explicit mem tableLimits gs entry elems bytes
   skipCustom
   done <- isEmpty
   unless done (fail "unexpected section")
@@ -211,6 +248,26 @@ instructions signature depth
       16 -> Call . FuncIdx <$> u32
       17 -> CallIndirect <$> signature <* expect 0
       18 -> ReturnCall . FuncIdx <$> u32
+      20 -> CallRef . TypeIdx <$> u32
+      21 -> ReturnCallRef . TypeIdx <$> u32
+      208 -> RefNull <$> heap
+      209 -> pure RefIsNull
+      210 -> RefFunc . FuncIdx <$> u32
+      212 -> pure RefAsNonNull
+      251 -> do
+        sub <- u32
+        let tid = TypeIdx <$> u32
+        case sub of
+          0 -> StructNew <$> tid
+          1 -> StructNewDefault <$> tid
+          2 -> StructGet <$> tid <*> u32
+          5 -> StructSet <$> tid <*> u32
+          6 -> ArrayNew <$> tid
+          7 -> ArrayNewDefault <$> tid
+          11 -> ArrayGet <$> tid
+          14 -> ArraySet <$> tid
+          15 -> pure ArrayLen
+          _ -> fail "unknown GC opcode"
       26 -> pure Drop
       27 -> pure Select
       32 -> LocalGet . LocalIdx <$> u32

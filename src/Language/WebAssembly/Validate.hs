@@ -4,6 +4,7 @@ module Language.WebAssembly.Validate
 import Control.Monad (foldM, forM_, unless, when)
 import qualified Data.Sequence as Seq
 import qualified Data.Set as Set
+import Data.Foldable (toList)
 import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Language.WebAssembly.AST
@@ -27,6 +28,7 @@ data Problem = UnknownLocal LocalIdx | UnknownFunction FuncIdx
              | Underflow | Mismatch ValueType ValueType | UnknownLabel LabelIdx
              | BadBranchTable | WrongBlockResult | InvalidTailCall | Unsupported Instruction
              | MissingMemory | MissingTable | BadAlignment | InvalidGlobal GlobalIdx
+             | InvalidGC String
              | Inside Int Problem deriving (Eq, Show)
 
 validate :: Module -> Either ValidationError ValidatedModule
@@ -35,6 +37,13 @@ validate m@(ModuleWith res imports functions exports) = do
       limits cap (Limits lo hi) = when (lo > cap || maybe False (\n -> n < lo || n > cap) hi)
         (invalid "invalid limits")
       known (FuncIdx i) = Seq.lookup (fromIntegral i) signatures
+  let values = concatMap compositeValues (recTypes res)
+        ++ concatMap sigValues (toList signatures)
+        ++ concat [ls | Function _ ls _ <- functions]
+      typed = [s | FuncType s <- recTypes res]
+  unless (all (validType res) values) (invalid "undefined type")
+  when (any (anyNonDefault . localTypes) functions) (invalid "non-defaultable local")
+  when (length typed /= Set.size (Set.fromList typed)) (invalid "ambiguous typed function")
   mapM_ (limits 65536) (memory res)
   mapM_ (limits maxBound) (table res)
   when (isNothing (memory res) && not (null (segments res))) (invalid "data needs memory")
@@ -51,6 +60,9 @@ validate m@(ModuleWith res imports functions exports) = do
   forM_ (zip [length imports ..] functions) checkFunction
   pure (Checked m)
   where
+    localTypes (Function _ ts _) = ts
+    anyNonDefault = any (not . defaultable)
+    declared = Set.fromList ([i | Export _ i <- exports] ++ concatMap snd (elements res))
     signatures = Seq.fromList ([s | Import _ _ s <- imports] ++ [s | Function s _ _ <- functions])
     checkExport names ex = do
       let verify n ok err = if ok then pure n else Left err
@@ -65,7 +77,7 @@ validate m@(ModuleWith res imports functions exports) = do
       let fid = FuncIdx (fromIntegral index)
           types = Seq.fromList (params ++ locals)
           expected = maybe [] pure result
-          check = frame res types signatures result [result]
+          check = frame res declared types signatures result [result]
       case check body of
         Left (pc, problem) -> Left (At fid pc problem)
         Right (Stack dead actual) ->
@@ -75,10 +87,30 @@ validate m@(ModuleWith res imports functions exports) = do
 -- bottom is polymorphic, but values explicitly pushed still have types.
 data Stack = Stack Bool [Maybe ValueType]
 
+sigValues :: Signature -> [ValueType]
+sigValues (Signature ps r) = ps ++ toList r
+
+compositeValues :: Composite -> [ValueType]
+compositeValues (FuncType s) = sigValues s
+compositeValues (Struct fs) = [t | Field t _ <- fs]
+compositeValues (Array (Field t _)) = [t]
+
+validType :: Resources -> ValueType -> Bool
+validType res (Ref _ (TypeIdx n)) = fromIntegral n < length (recTypes res)
+validType _ _ = True
+
+defaultable :: ValueType -> Bool
+defaultable (Ref NonNull _) = False
+defaultable _ = True
+
+compatible :: ValueType -> ValueType -> Bool
+compatible (Ref Nullable i) (Ref NonNull j) = i == j
+compatible a b = a == b
+
 matches :: Bool -> [ValueType] -> [Maybe ValueType] -> Bool
 matches dead expected actual =
   (if dead then (<=) else (==)) (length actual) (length expected)
-  && and (zipWith (\x y -> maybe True (== x) y) expected actual)
+  && and (zipWith (\x y -> maybe True (compatible x) y) expected actual)
 
 push :: Maybe ValueType -> Stack -> Stack
 push t (Stack d xs) = Stack d (t:xs)
@@ -92,12 +124,12 @@ pop :: Stack -> ValueType -> Either Problem Stack
 pop s t = do
   (x,rest) <- popAny s
   case x of
-    Just y | t /= y -> Left (Mismatch t y)
+    Just y | not (compatible t y) -> Left (Mismatch t y)
     _ -> Right rest
 
-frame :: Resources -> Seq.Seq ValueType -> Seq.Seq Signature -> Maybe ValueType -> [Maybe ValueType]
+frame :: Resources -> Set.Set FuncIdx -> Seq.Seq ValueType -> Seq.Seq Signature -> Maybe ValueType -> [Maybe ValueType]
       -> [Instruction] -> Either (Int,Problem) Stack
-frame res locals functions result labels body = foldM step (Stack False []) (zip [0..] body)
+frame res declared locals functions result labels body = foldM step (Stack False []) (zip [0..] body)
   where
     step s (pc,op) = either (Left . (,) pc) Right (effect s op)
     dead = Stack True []
@@ -107,7 +139,8 @@ frame res locals functions result labels body = foldM step (Stack False []) (zip
     label i@(LabelIdx n) = case drop (fromIntegral n) labels of
       t:_ -> Right t
       [] -> Left (UnknownLabel i)
-    arm target t ops = case frame res locals functions result (target:labels) ops of
+    arm target t _ | not (all (validType res) (toList t ++ toList target)) = Left (InvalidGC "block type")
+    arm target t ops = case frame res declared locals functions result (target:labels) ops of
       Left (pc,e) -> Left (Inside pc e)
       Right (Stack d xs) -> unless (matches d (maybe [] pure t) xs) (Left WrongBlockResult)
     call s i@(FuncIdx n) tailCall = do
@@ -121,7 +154,85 @@ frame res locals functions result labels body = foldM step (Stack False []) (zip
     mem s args r = do
       when (isNothing (memory res)) (Left MissingMemory)
       give r <$> foldM pop s args
+    invalid = Left . InvalidGC
+    getType (TypeIdx i) = case drop (fromIntegral i) (recTypes res) of
+      c:_ -> Right c
+      _ -> invalid "unknown type"
+    struct i = getType i >>= \c -> case c of
+      Struct fs -> Right fs
+      _ -> invalid "expected struct"
+    member i j = do
+      fs <- struct i
+      case drop (fromIntegral j) fs of
+        f:_ -> Right f
+        _ -> invalid "unknown field"
+    array i = getType i >>= \c -> case c of
+      Array f -> Right f
+      _ -> invalid "expected array"
+    nonNull i = push (Just (Ref NonNull i))
+    refCall s i tailCall = do
+      c <- getType i
+      case c of
+        FuncType (Signature ps r) -> do
+          rest <- foldM pop s (Ref Nullable i : reverse ps)
+          when (tailCall && r /= result) (Left InvalidTailCall)
+          pure (if tailCall then dead else give r rest)
+        _ -> invalid "expected function type"
     effect s op = case op of
+      RefNull i -> getType i >> pure (push (Just (Ref Nullable i)) s)
+      RefFunc i@(FuncIdx n) -> do
+        unless (Set.member i declared) (invalid "undeclared function reference")
+        sig <- maybe (Left (UnknownFunction i)) pure (Seq.lookup (fromIntegral n) functions)
+        case [k | (k,FuncType t) <- zip [0..] (recTypes res), t == sig] of
+          k:_ -> pure (nonNull (TypeIdx k) s)
+          _ -> invalid "ref.func needs an explicit function type"
+      RefIsNull -> do
+        (t,rest) <- popAny s
+        case t of
+          Just x | x `elem` [I32,I64,F32,F64] -> invalid "expected reference"
+          _ -> pure (push (Just I32) rest)
+      RefAsNonNull -> do
+        (t,rest) <- popAny s
+        case t of
+          Just (Ref _ i) -> pure (nonNull i rest)
+          Nothing -> pure (push Nothing rest)
+          _ -> invalid "expected concrete reference"
+      CallRef i -> refCall s i False
+      ReturnCallRef i -> refCall s i True
+      StructNew i -> do
+        fs <- struct i
+        nonNull i <$> foldM pop s [t | Field t _ <- reverse fs]
+      StructNewDefault i -> do
+        fs <- struct i
+        unless (all defaultable [t | Field t _ <- fs]) (invalid "non-defaultable field")
+        pure (nonNull i s)
+      StructGet i j -> do
+        Field t _ <- member i j
+        push (Just t) <$> pop s (Ref Nullable i)
+      StructSet i j -> do
+        Field t mutable <- member i j
+        unless mutable (invalid "immutable field")
+        foldM pop s [t,Ref Nullable i]
+      ArrayNew i -> do
+        Field t _ <- array i
+        nonNull i <$> foldM pop s [I32,t]
+      ArrayNewDefault i -> do
+        Field t _ <- array i
+        unless (defaultable t) (invalid "non-defaultable array")
+        nonNull i <$> pop s I32
+      ArrayGet i -> do
+        Field t _ <- array i
+        push (Just t) <$> foldM pop s [I32,Ref Nullable i]
+      ArraySet i -> do
+        Field t mutable <- array i
+        unless mutable (invalid "immutable array")
+        foldM pop s [t,I32,Ref Nullable i]
+      ArrayLen -> do
+        (t,rest) <- popAny s
+        case t of
+          Just (Ref _ i) -> array i >> pure (push (Just I32) rest)
+          Nothing -> pure (push (Just I32) rest)
+          _ -> invalid "expected array"
       GlobalGet i -> do
         Global t _ _ <- global i
         pure (push (Just t) s)
@@ -137,7 +248,8 @@ frame res locals functions result labels body = foldM step (Stack False []) (zip
       MemoryGrow -> mem s [I32] (Just I32)
       MemoryFill -> mem s [I32,I32,I32] Nothing
       MemoryCopy -> mem s [I32,I32,I32] Nothing
-      CallIndirect (Signature args r) -> do
+      CallIndirect sig@(Signature args r) -> do
+        unless (all (validType res) (sigValues sig)) (invalid "indirect signature")
         when (isNothing (table res)) (Left MissingTable)
         give r <$> foldM pop s (I32 : reverse args)
       I32Const _ -> pure (give (Just I32) s)
@@ -153,6 +265,7 @@ frame res locals functions result labels body = foldM step (Stack False []) (zip
       Select -> do
         (a,s1) <- pop s I32 >>= popAny
         (b,s2) <- popAny s1
+        unless (all (\t -> t `elem` [I32,I64,F32,F64]) (toList a ++ toList b)) (invalid "untyped select on references")
         case (a,b) of
           (Just x,Just y) | x /= y -> Left (Mismatch x y)
           _ -> pure (push (maybe b Just a) s2)

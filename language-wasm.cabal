@@ -5,7 +5,7 @@ synopsis: Validate and emit integer WebAssembly modules
 category: Language
 build-type: Simple
 license: NONE
-extra-source-files: README.md, test/golden/add.wat, test/runtime.mjs
+extra-source-files: README.md, test/golden/add.wat, test/golden/gc.wat, test/runtime.mjs
 
 common defaults
   default-language: Haskell2010

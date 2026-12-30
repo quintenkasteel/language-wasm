@@ -1,0 +1,16 @@
+(module
+  (rec
+    (type (struct (field i32) (field (mut (ref null 0)))))
+    (type (array (mut i32)))
+    (type (func (param i32) (result i32))))
+  (func (export "get") (result i32)
+    i32.const 42 ref.null 0 struct.new 0 struct.get 0 0)
+  (func (export "size") (result i32)
+    i32.const 3 array.new_default 1 array.len)
+  (func (export "double") (type 2) (param i32) (result i32)
+    local.get 0 local.get 0 i32.add)
+  (func (export "apply") (result i32)
+    i32.const 21 ref.func 2 call_ref 2)
+  (func (export "tail") (result i32) i32.const 21 return_call 2)
+  (func (export "tailRef") (result i32) i32.const 21 ref.func 2 return_call_ref 2)
+  (func (export "first") (result i32) i32.const 42 i32.const 3 array.new 1 i32.const 0 array.get 1))

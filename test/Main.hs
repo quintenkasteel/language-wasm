@@ -37,6 +37,19 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "managed types" $ do
+    it "round trips a recursive group with typed calls" $ do
+      v <- gcExample
+      decode (encode v) `shouldBe` Right (toModule v)
+      parseWat (renderWat v) `shouldBe` Right (toModule v)
+    let invalid ops = validate (ModuleWith (emptyResources {recTypes = [Struct [Field I32 False]]})
+          [] [Function (Signature [] Nothing) [] ops] []) `shouldSatisfy` isLeft
+        i = TypeIdx 0
+    it "rejects immutable field writes" $ invalid [RefNull i,I32Const 1,StructSet i 0]
+    it "rejects unknown fields" $ invalid [RefNull i,StructGet i 1,Drop]
+    it "rejects array operations on records" $ invalid [RefNull i,ArrayLen,Drop]
+    it "checks required fields" $ invalid [StructNew i,Drop]
+    it "rejects undeclared ref.func" $ invalid [RefFunc (FuncIdx 0),Drop]
   describe "WAT" $ do
     it "resolves named operands and nested comments" $
       parseWat "(module (;a (;b;) ;) (func $f (export \"add\") (param $x i32) (param $y i32) (result i32) (i32.add (local.get $x) (local.get $y))))"
@@ -195,13 +208,15 @@ integration = do
   callProcess "node" ["test/runtime.mjs", T.unpack (renderWat m), show (B.unpack (encode m))]
   v <- checked resourceModule
   callProcess "node" ["test/runtime.mjs", T.unpack (renderWat v), show (B.unpack (encode v)), "resources"]
+  gc <- gcExample
+  callProcess "node" ["test/runtime.mjs",T.unpack (renderWat gc),show (B.unpack (encode gc)), "gc"]
 
 resourceModule :: Module
 resourceModule = ModuleWith res [] functions exports
   where
     sig = Signature [I32] (Just I32)
     g = GlobalIdx 0
-    res = Resources (Just (Limits 1 (Just 2))) (Just (Limits 1 Nothing))
+    res = Resources [] (Just (Limits 1 (Just 2))) (Just (Limits 1 Nothing))
       [Global I32 True (I32Const 0)] (Just (FuncIdx 0)) [(0,[FuncIdx 1])] [(0,B.pack [255,0,1])]
     functions =
       [ Function (Signature [] Nothing) [] [I32Const 2,GlobalSet g]
@@ -216,3 +231,6 @@ resourceModule = ModuleWith res [] functions exports
                in Function (Signature args r) []
                     (zipWith (\i _ -> LocalGet (LocalIdx i)) [0..] args ++ [Access a (MemArg align 4)])
     exports = [Export "read" (FuncIdx 2),ExportMemory "mem",ExportGlobal "state" g,ExportTable "table"]
+
+gcExample :: IO ValidatedModule
+gcExample = B.readFile "test/golden/gc.wat" >>= either (fail . show) checked . parseWatBytes

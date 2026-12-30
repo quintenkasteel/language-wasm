@@ -27,26 +27,43 @@ types :: Text -> [ValueType] -> Text
 types _ [] = ""
 types tag ts = " (" <> T.unwords (tag : map value ts) <> ")"
   where
-    value I32 = "i32"
-    value I64 = "i64"
-    value F32 = "f32"
-    value F64 = "f64"
+    value = valueName
+
+valueName :: ValueType -> Text
+valueName (Ref n (TypeIdx i)) = (if n == Nullable then "(ref null " else "(ref ") <> number i <> ")"
+valueName FuncRef = "funcref"
+valueName ExternRef = "externref"
+valueName t = T.toLower (number t)
+
+composite :: Composite -> Text
+composite c = "(type (" <> desc <> "))"
+  where
+    desc = case c of
+      Struct fs -> "struct" <> foldMap (\f -> " (field " <> field f <> ")") fs
+      Array f -> "array " <> field f
+      FuncType s -> "func" <> signature s
+    field (Field t False) = valueName t
+    field (Field t True) = "(mut " <> valueName t <> ")"
 
 signature :: Signature -> Text
 signature (Signature ps r) = types "param" ps <> types "result" (maybe [] pure r)
 
 -- | Print flat WAT with numeric indices, independent of debug names.
 renderWat :: ValidatedModule -> Text
-renderWat checked = "(module" <> foldMap imp imports <> resources <> foldMap fun functions
+renderWat checked = "(module" <> groupTypes <> foldMap imp imports <> resources <> foldMap fun functions
   <> foldMap export exports <> initial <> ")\n"
   where
     ModuleWith res imports functions exports = toModule checked
     limits (Limits lo hi) = number lo <> foldMap ((" " <>) . number) hi
+    explicit = recTypes res
+    groupTypes = if null explicit then "" else "\n  (rec " <> T.unwords (map composite explicit) <> ")"
+    typeUse s = foldMap (\(i,c) -> if c == FuncType s then " (type " <> number i <> ")" else "")
+      (zip [0::Int ..] explicit)
     resources = foldMap (\l -> "\n  (table " <> limits l <> " funcref)") (table res)
       <> foldMap (\l -> "\n  (memory " <> limits l <> ")") (memory res)
       <> foldMap global (globals res)
     global (Global t mutable initOp) =
-      let ty = T.toLower (number t)
+      let ty = valueName t
           spec = if mutable then "(mut " <> ty <> ")" else ty
       in "\n  (global " <> spec <> " (" <> instruction initOp <> "))"
     func (FuncIdx i) = number i
@@ -56,8 +73,8 @@ renderWat checked = "(module" <> foldMap imp imports <> resources <> foldMap fun
       <> foldMap (\(n,bs) -> "\n  (data" <> offset n <> " \"" <> T.concat (map hex (B.unpack bs)) <> "\")") (segments res)
     hex b = "\\" <> T.justifyRight 2 '0' (T.pack (showHex b ""))
     imp (Import m n s) = "\n  (import " <> quoted m <> " " <> quoted n
-      <> " (func" <> signature s <> "))"
-    fun (Function s locals ops) = "\n  (func" <> signature s <> types "local" locals
+      <> " (func" <> typeUse s <> signature s <> "))"
+    fun (Function s locals ops) = "\n  (func" <> typeUse s <> signature s <> types "local" locals
       <> foldMap (("\n    " <>) . instruction) ops <> ")"
     export (Export n (FuncIdx i)) = "\n  (export " <> quoted n <> " (func " <> number i <> "))"
 
@@ -67,6 +84,21 @@ renderWat checked = "(module" <> foldMap imp imports <> resources <> foldMap fun
 
 instruction :: Instruction -> Text
 instruction op = case op of
+  RefNull i -> "ref.null " <> tid i
+  RefFunc (FuncIdx i) -> "ref.func " <> number i
+  RefIsNull -> "ref.is_null"
+  RefAsNonNull -> "ref.as_non_null"
+  CallRef i -> "call_ref " <> tid i
+  ReturnCallRef i -> "return_call_ref " <> tid i
+  StructNew i -> "struct.new " <> tid i
+  StructNewDefault i -> "struct.new_default " <> tid i
+  StructGet i j -> "struct.get " <> tid i <> " " <> number j
+  StructSet i j -> "struct.set " <> tid i <> " " <> number j
+  ArrayNew i -> "array.new " <> tid i
+  ArrayNewDefault i -> "array.new_default " <> tid i
+  ArrayGet i -> "array.get " <> tid i
+  ArraySet i -> "array.set " <> tid i
+  ArrayLen -> "array.len"
   CallIndirect s -> "call_indirect" <> signature s
   GlobalGet (GlobalIdx i) -> "global.get " <> number i
   GlobalSet (GlobalIdx i) -> "global.set " <> number i
@@ -101,6 +133,7 @@ instruction op = case op of
     Just (_,name,_,_) -> name
     Nothing -> error "unvalidated instruction"
   where
+    tid (TypeIdx i) = number i
     label (LabelIdx n) = number n
     result = types "result" . maybe [] pure
     nested = foldMap (("\n      " <>) . T.replace "\n" "\n  " . instruction)

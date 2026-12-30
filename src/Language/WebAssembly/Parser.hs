@@ -86,6 +86,10 @@ value (A "i32") = Right I32
 value (A "i64") = Right I64
 value (A "f32") = Right F32
 value (A "f64") = Right F64
+value (A "externref") = Right ExternRef
+value (A "funcref") = Right FuncRef
+value (L [A "ref",A "null",A i]) = Ref Nullable . TypeIdx <$> nat i
+value (L [A "ref",A i]) = Ref NonNull . TypeIdx <$> nat i
 value x = Left ("invalid value type " ++ show x)
 
 field :: [String] -> Node -> Bool
@@ -116,12 +120,16 @@ resolve (L (A "module":nodes)) = do
       fs = [xs | L (A "func":xs) <- fields]
       named = [fst (identifier xs) | [_,_,L (A "func":xs)] <- is] ++ map (fst . identifier) fs
       find tag = [xs | L (A k:xs) <- fields, k == tag]
-  unless (all (field ["import","func","table","memory","global","export","start","elem","data"]) fields)
+  unless (all (field ["rec","import","func","table","memory","global","export","start","elem","data"]) fields)
     (Left "unsupported module field")
   when (any (field ["import"]) (dropWhile (not . field ["func"]) fields)) (Left "import after function")
   env <- bindings named
-  imports <- mapM imp is
-  defs <- mapM (function env) (zip [fromIntegral (length is)..] fs)
+  explicit <- case find "rec" of
+    [] -> Right []
+    [xs] -> mapM composite xs
+    _ -> Left "multiple recursive groups"
+  imports <- mapM (imp explicit) is
+  defs <- mapM (function explicit env) (zip [fromIntegral (length is)..] fs)
   ex <- mapM (export env) (find "export")
   mem <- optionalOne limits (find "memory")
   tab <- optionalOne tableLimits (find "table")
@@ -129,7 +137,7 @@ resolve (L (A "module":nodes)) = do
   entry <- optionalOne (startFunc env) (find "start")
   es <- mapM (element env) (find "elem")
   ds <- mapM dat (find "data")
-  let res = Resources mem tab gs entry es ds
+  let res = Resources explicit mem tab gs entry es ds
   pure (ModuleWith res imports (map fst defs) (concatMap snd defs ++ ex))
   where
     optionalOne _ [] = Right Nothing
@@ -141,11 +149,19 @@ resolve (L (A "module":nodes)) = do
     tableLimits xs = case reverse xs of
       A "funcref":ys -> limits (reverse ys)
       _ -> Left "expected funcref"
-    imp [Q m,Q n,L (A "func":xs)] = do
+    composite (L [A "type",L (A "struct":xs)]) = Struct <$> mapM member xs
+    composite (L [A "type",L [A "array",x]]) = Array <$> storage x
+    composite (L [A "type",L (A "func":xs)]) = FuncType <$> signature xs
+    composite _ = Left "unsupported composite type"
+    member (L [A "field",x]) = storage x
+    member _ = Left "expected field"
+    storage (L [A "mut",x]) = Field <$> value x <*> pure True
+    storage x = Field <$> value x <*> pure False
+    imp explicit [Q m,Q n,L (A "func":xs)] = do
       let (_,ds) = identifier xs
-      unless (all (field ["param","result"]) ds) (Left "bad function import")
-      Import <$> name m <*> name n <*> signature ds
-    imp _ = Left "bad import"
+      unless (all (field ["type","param","result"]) ds) (Left "bad function import")
+      Import <$> name m <*> name n <*> signatureUse explicit ds
+    imp _ _ = Left "bad import"
     export env [Q n,L [A "func",A i]] = Export <$> name n <*> (FuncIdx <$> index env i)
     export _ [Q n,L [A "memory",A "0"]] = ExportMemory <$> name n
     export _ [Q n,L [A "table",A "0"]] = ExportTable <$> name n
@@ -171,14 +187,26 @@ resolve (L (A "module":nodes)) = do
     dat _ = Left "bad data"
 resolve _ = Left "expected (module ...)"
 
-function :: Names -> (Word32,[Node]) -> Result (Function,[Export])
-function env (i,ns) = do
+signatureUse :: [Composite] -> [Node] -> Result Signature
+signatureUse types ds = do
+  inferred <- signature ds
+  case filter (field ["type"]) ds of
+    [] -> pure inferred
+    [L [_,A s]] -> do
+      i <- nat s
+      case drop (fromIntegral i) types of
+        FuncType t:_ | t == inferred || not (any (field ["param","result"]) ds) -> pure t
+        _ -> Left "invalid function type use"
+    _ -> Left "invalid type annotation"
+
+function :: [Composite] -> Names -> (Word32,[Node]) -> Result (Function,[Export])
+function explicit env (i,ns) = do
   let (_,xs) = identifier ns
-      (ds,ops) = span (field ["export","param","result","local"]) xs
-  sig <- signature ds
+      (ds,ops) = span (field ["export","type","param","result","local"]) xs
+  sig@(Signature params _) <- signatureUse explicit ds
   ps <- declarations "param" ds
   ls <- declarations "local" ds
-  locals <- bindings (map fst (ps ++ ls))
+  locals <- bindings (map fst ps ++ replicate (length params - length ps) Nothing ++ map fst ls)
   inline <- mapM inlineExport (filter (field ["export"]) ds)
   body <- instructions env locals ops
   pure (Function sig (map snd ls) body,inline)
@@ -258,6 +286,12 @@ instructions funcs locals input = do
           _ -> Left "expected instruction"
     prepend prefix (ops,rest) = (prefix ++ ops,rest)
     one labels k ns = case (k,ns) of
+      ("struct.get",A i:A j:rest) -> do
+        op <- StructGet <$> (TypeIdx <$> nat i) <*> nat j
+        pure (op,rest)
+      ("struct.set",A i:A j:rest) -> do
+        op <- StructSet <$> (TypeIdx <$> nat i) <*> nat j
+        pure (op,rest)
       ("call_indirect",_) -> do
         let (ds,rest) = span (field ["param","result"]) ns
         s <- signature ds
@@ -282,6 +316,16 @@ instructions funcs locals input = do
               _ -> Left "invalid memory alignment"
       (_,A s:rest) -> do
         op <- case k of
+          "ref.null" -> RefNull . TypeIdx <$> nat s
+          "ref.func" -> RefFunc . FuncIdx <$> index funcs s
+          "call_ref" -> CallRef . TypeIdx <$> nat s
+          "return_call_ref" -> ReturnCallRef . TypeIdx <$> nat s
+          "struct.new" -> StructNew . TypeIdx <$> nat s
+          "struct.new_default" -> StructNewDefault . TypeIdx <$> nat s
+          "array.new" -> ArrayNew . TypeIdx <$> nat s
+          "array.new_default" -> ArrayNewDefault . TypeIdx <$> nat s
+          "array.get" -> ArrayGet . TypeIdx <$> nat s
+          "array.set" -> ArraySet . TypeIdx <$> nat s
           "local.get" -> LocalGet . LocalIdx <$> index locals s
           "local.set" -> LocalSet . LocalIdx <$> index locals s
           "local.tee" -> LocalTee . LocalIdx <$> index locals s
@@ -307,5 +351,6 @@ instructions funcs locals input = do
     optionNat _ fallback ns = pure (fallback,ns)
     accesses = M.fromList [(k,a) | a <- [minBound..maxBound],let (k,_,_) = accessInfo a]
     simple = M.union byName (M.fromList
-      [("nop",Nop),("unreachable",Unreachable),("drop",Drop),("return",Return),("select",Select),
+      [("array.len",ArrayLen),("ref.is_null",RefIsNull),("ref.as_non_null",RefAsNonNull),
+       ("nop",Nop),("unreachable",Unreachable),("drop",Drop),("return",Return),("select",Select),
        ("memory.size",MemorySize),("memory.grow",MemoryGrow),("memory.copy",MemoryCopy),("memory.fill",MemoryFill)])

@@ -9,7 +9,9 @@ import Data.Word (Word32, Word64)
 newtype LocalIdx = LocalIdx Word32 deriving (Eq, Ord, Show)
 newtype FuncIdx = FuncIdx Word32 deriving (Eq, Ord, Show)
 
-data ValueType = I32 | I64 | F32 | F64 deriving (Eq, Ord, Show)
+newtype TypeIdx = TypeIdx Word32 deriving (Eq, Ord, Show)
+data Nullability = Nullable | NonNull deriving (Eq, Ord, Show)
+data ValueType = I32 | I64 | F32 | F64 | ExternRef | FuncRef | Ref Nullability TypeIdx deriving (Eq, Ord, Show)
 data Signature = Signature [ValueType] (Maybe ValueType) deriving (Eq, Ord, Show)
 data Import = Import Text Text Signature deriving (Eq, Ord, Show)
 newtype GlobalIdx = GlobalIdx Word32 deriving (Eq, Ord, Show)
@@ -27,8 +29,13 @@ pattern Module is fs es <- ModuleWith _ is fs es where
 
 data Limits = Limits Word32 (Maybe Word32) deriving (Eq, Ord, Show)
 data Global = Global ValueType Bool Instruction deriving (Eq, Ord, Show)
+data Field = Field ValueType Bool deriving (Eq, Ord, Show)
+data Composite = Struct [Field] | Array Field | FuncType Signature deriving (Eq, Ord, Show)
+
+-- | Explicit types form one recursive group before inferred function types.
 data Resources = Resources
-  { memory :: Maybe Limits
+  { recTypes :: [Composite]
+  , memory :: Maybe Limits
   , table :: Maybe Limits
   , globals :: [Global]
   , start :: Maybe FuncIdx
@@ -37,7 +44,7 @@ data Resources = Resources
   } deriving (Eq, Ord, Show)
 
 emptyResources :: Resources
-emptyResources = Resources Nothing Nothing [] Nothing [] []
+emptyResources = Resources [] Nothing Nothing [] Nothing [] []
 
 -- | Alignment is a base-two exponent. Offset is measured in bytes.
 data MemArg = MemArg Word32 Word32 deriving (Eq, Ord, Show)
@@ -58,6 +65,11 @@ data Instruction
   | Call FuncIdx | ReturnCall FuncIdx | Drop | Select | Nop | Unreachable | Return
   | GlobalGet GlobalIdx | GlobalSet GlobalIdx | CallIndirect Signature
   | Access Access MemArg | MemorySize | MemoryGrow | MemoryFill | MemoryCopy
+  | RefNull TypeIdx | RefFunc FuncIdx | RefIsNull | RefAsNonNull
+  | CallRef TypeIdx | ReturnCallRef TypeIdx
+  | StructNew TypeIdx | StructNewDefault TypeIdx
+  | StructGet TypeIdx Word32 | StructSet TypeIdx Word32
+  | ArrayNew TypeIdx | ArrayNewDefault TypeIdx | ArrayGet TypeIdx | ArraySet TypeIdx | ArrayLen
   | Block (Maybe ValueType) [Instruction]
   | Loop (Maybe ValueType) [Instruction]
   | If (Maybe ValueType) [Instruction] [Instruction]
