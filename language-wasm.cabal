@@ -1,0 +1,37 @@
+cabal-version: 2.4
+name: language-wasm
+version: 0.1.0.0
+synopsis: Validate and emit integer WebAssembly modules
+category: Language
+build-type: Simple
+license: NONE
+extra-source-files: README.md, test/golden/add.wat, test/runtime.mjs
+
+common defaults
+  default-language: Haskell2010
+  ghc-options: -Wall
+  build-depends: base >=4.16 && <5, bytestring, text, containers
+
+library
+  import: defaults
+  hs-source-dirs: src
+  exposed-modules:
+    Language.WebAssembly
+    Language.WebAssembly.AST
+    Language.WebAssembly.Validate
+    Language.WebAssembly.Binary
+    Language.WebAssembly.Pretty
+    Language.WebAssembly.Build
+
+test-suite spec
+  import: defaults
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Main.hs
+  build-depends: language-wasm, hspec, QuickCheck, process
+
+executable wasm-example
+  import: defaults
+  hs-source-dirs: examples
+  main-is: Main.hs
+  build-depends: language-wasm

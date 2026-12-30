@@ -1,0 +1,27 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: '9.6.6'
+          enable-stack: true
+      - name: Install WABT
+        run: sudo apt-get update && sudo apt-get install -y wabt
+      - name: Run unit, property, golden and execution tests
+        env:
+          WASM_INTEGRATION: '1'
+        run: stack --system-ghc --no-install-ghc test --ghc-options=-Werror
+      - name: Check example output
+        run: |
+          stack --system-ghc --no-install-ghc run wasm-example > add.wat
+          diff -u test/golden/add.wat add.wat
+          wasm-validate add.wasm

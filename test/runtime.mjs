@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const dir = mkdtempSync(join(tmpdir(), 'language-wasm-'))
+try {
+  const wat = join(dir, 'module.wat')
+  const wasm = join(dir, 'module.wasm')
+  const bytes = Buffer.from(JSON.parse(process.argv[3]))
+  writeFileSync(wat, process.argv[2])
+  execFileSync('wat2wasm', [wat, '-o', wasm])
+  execFileSync('wasm-validate', [wasm])
+  const assembled = readFileSync(wasm)
+  assert.deepEqual(bytes, assembled)
+  for (const binary of [bytes, assembled]) {
+    const { instance } = await WebAssembly.instantiate(binary, {
+      host: { mix: (a, b) => BigInt(a) + b }
+    })
+    const f = instance.exports
+    assert.equal(f.mix(100), 35n)
+    assert.equal(f.set(), 42)
+    assert.equal(f['λ"\\\0'](), -2147483648)
+    assert.equal(f.max(), 2147483647)
+    assert.equal(f.big(), -(2n ** 63n))
+    assert.equal(f.last(), 149)
+    for (let i = 0; i < 150; i++) assert.equal(f['f' + i](), i)
+    for (const key of Object.keys(f).filter(k => /^-?\d+$/.test(k))) {
+      assert.equal(f[key](), BigInt(key))
+    }
+    for (let i = -500; i <= 500; i++) {
+      const n = Math.imul(i, 123456789)
+      assert.equal(f.arith(n), Math.imul(n - 2, 7))
+    }
+  }
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+}

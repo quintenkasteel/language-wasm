@@ -1,36 +1,112 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main where
 
-import Control.Monad (unless)
-import Language.WebAssembly.AST
-import Language.WebAssembly.Binary (encode)
 import qualified Data.ByteString as B
-import Language.WebAssembly.Validate
-
-assert :: String -> Bool -> IO ()
-assert label ok = unless ok (fail label)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as UTF8
+import Language.WebAssembly
+import System.Environment (lookupEnv)
+import System.Process (callProcess)
+import Test.Hspec
+import Test.QuickCheck (property, withMaxSuccess)
 
 add :: Module
 add = Module [] [Function (Signature [I32,I32] (Just I32)) []
   [LocalGet (LocalIdx 0), LocalGet (LocalIdx 1), I32Add]] [Export "add" (FuncIdx 0)]
 
+checked :: Module -> IO ValidatedModule
+checked = either (fail . show) pure . validate
+
+-- Independent signed LEB128 reader for constant payloads at the end of a function.
+readSigned :: B.ByteString -> Maybe Integer
+readSigned bs = do
+  (x,xs) <- B.uncons bs
+  if x < 128
+    then if B.null xs then Just (if x < 64 then fromIntegral x else fromIntegral x - 128) else Nothing
+    else (fromIntegral (x-128) +) . (128 *) <$> readSigned xs
+
+constantRoundTrip :: ValueType -> Instruction -> Integer -> Bool
+constantRoundTrip t op n = case validate m of
+  Left _ -> False
+  Right v -> let bytes = encode v
+                 payload = B.drop 25 (B.take (B.length bytes - 1) bytes)
+             in readSigned payload == Just n
+  where m = Module [] [Function (Signature [] (Just t)) [] [op]] []
+
 main :: IO ()
-main = do
-  assert "add" (fmap toModule (validate add) == Right add)
-  let f = FuncIdx 0
-      check ops = validate (Module [] [Function (Signature [] Nothing) [] ops] [])
-      bad ops e = assert (show ops) (check ops == Left e)
-  bad [I32Add] (At f 0 Underflow)
-  bad [Drop] (At f 0 Underflow)
-  bad [I32Const 1,I64Const 0,I32Add] (At f 2 (Mismatch I32 I64))
-  bad [LocalGet (LocalIdx 0)] (At f 0 (UnknownLocal (LocalIdx 0)))
-  bad [Call (FuncIdx 1)] (At f 0 (UnknownFunction (FuncIdx 1)))
-  bad [I32Const 1] (WrongResult f [] [I32])
-  assert "unknown export" (validate (Module [] [] [Export "x" f]) == Left (UnknownExport "x" f))
-  assert "duplicate" (validate (Module [Import "a" "b" (Signature [] Nothing)] []
-    [Export "x" f,Export "x" f]) == Left (DuplicateExport "x"))
-  putStrLn "Validation checks passed"
-  checked <- either (fail . show) pure (validate add)
-  assert "WABT add golden" (encode checked == B.pack
-    [0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,
-     10,9,1,7,0,32,0,32,1,106,11])
+main = hspec $ do
+  describe "validation" $ do
+    let f = FuncIdx 0
+        check ops = validate (Module [] [Function (Signature [] Nothing) [] ops] [])
+        bad ops e = it (show ops) (check ops `shouldBe` Left e)
+    bad [I32Add] (At f 0 Underflow)
+    bad [Drop] (At f 0 Underflow)
+    bad [I32Const 1,I64Const 0,I32Add] (At f 2 (Mismatch I32 I64))
+    bad [LocalGet (LocalIdx 0)] (At f 0 (UnknownLocal (LocalIdx 0)))
+    bad [Call (FuncIdx 1)] (At f 0 (UnknownFunction (FuncIdx 1)))
+    bad [I32Const 1] (WrongResult f [] [I32])
+    it "rejects missing results" $
+      buildModule [] [("f",Function (Signature [] (Just I32)) [] [])]
+        `shouldBe` Left (WrongResult f [I32] [])
+    it "rejects unknown exports" $
+      validate (Module [] [] [Export "x" f]) `shouldBe` Left (UnknownExport "x" f)
+    it "rejects duplicate export names" $
+      validate (Module [Import "a" "b" (Signature [] Nothing)] [] [Export "x" f,Export "x" f])
+        `shouldBe` Left (DuplicateExport "x")
+    it "checks mixed arguments in pop order and counts imports" $
+      buildModule [Import "h" "g" (Signature [I32,I64] Nothing)]
+        [("f", Function (Signature [] Nothing) [] [I64Const 0,I32Const 1,Call f])]
+        `shouldBe` Left (At (FuncIdx 1) 2 (Mismatch I64 I32))
+    it "checks tee type" $
+      buildModule [] [("x",Function (Signature [] Nothing) [I64] [I32Const 0, LocalTee (LocalIdx 0)])]
+        `shouldBe` Left (At f 1 (Mismatch I64 I32))
+    it "allows forward references" $ do
+      let sig = Signature [] Nothing
+      _ <- checked (Module [] [Function sig [] [Call (FuncIdx 1)], Function sig [] []] [])
+      pure ()
+  describe "builder and encoding" $ do
+    it "lowers typed addition" $
+      fmap toModule (buildModule [] [exported "add" [I32,I32] (Add (Get32 (LocalIdx 0)) (Get32 (LocalIdx 1)))])
+        `shouldBe` Right add
+    it "preserves operand order" $
+      compileExpr (Sub (Mul (Const64 7) (Const64 3)) (Const64 2))
+        `shouldBe` [I64Const 7,I64Const 3,I64Mul,I64Const 2,I64Sub]
+    it "emits a header alone for the empty module" $ do
+      m <- checked (Module [] [] [])
+      encode m `shouldBe` B.pack [0,97,115,109,1,0,0,0]
+    it "matches the addition WAT fixture" $ do
+      m <- checked add
+      golden <- B.readFile "test/golden/add.wat"
+      UTF8.encodeUtf8 (renderWat m) `shouldBe` golden
+    it "matches WABT binary output" $ do
+      m <- checked add
+      encode m `shouldBe` B.pack
+        [0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,7,1,3,97,100,100,0,0,
+         10,9,1,7,0,32,0,32,1,106,11]
+    it "round trips i32 immediates" $ property $ withMaxSuccess 1000 $
+      \n -> constantRoundTrip I32 (I32Const n) (toInteger n)
+    it "round trips i64 immediates" $ property $ withMaxSuccess 1000 $
+      \n -> constantRoundTrip I64 (I64Const n) (toInteger n)
+  run <- runIO (lookupEnv "WASM_INTEGRATION")
+  case run of
+    Just "1" -> it "executes both encodings in Node and compares with WABT" integration
+    _ -> pure ()
+
+integration :: IO ()
+integration = do
+  let host = Import "host" "mix" (Signature [I32,I64] (Just I64))
+      local = LocalIdx 1
+      mix = Function (Signature [I32] (Just I64)) [I32,I32,I64]
+        [LocalGet (LocalIdx 0),LocalTee local,Drop,LocalGet local,I64Const (-65),Call (FuncIdx 0)]
+      set = Function (Signature [] (Just I32)) [I32]
+        [I32Const 42, LocalSet (LocalIdx 0), LocalGet (LocalIdx 0)]
+      constants = [minBound,-8193,-8192,-65,-64,-1,0,63,64,8191,8192,maxBound]
+      many = [exported (T.pack ("f" ++ show n)) [] (Const32 n) | n <- [0..149]]
+      defs = [("mix",mix),("set",set), exported "λ\"\\\NUL" [] (Const32 minBound),
+              exported "max" [] (Const32 maxBound),
+              exported "arith" [I32] (Mul (Sub (Get32 (LocalIdx 0)) (Const32 2)) (Const32 7)),
+              exported "big" [] (Add (Const64 maxBound) (Sub (Mul (Const64 3) (Const64 4)) (Const64 11))),
+              ("last",Function (Signature [] (Just I32)) [] [Call (FuncIdx 157)])]
+             ++ many ++ [exported (T.pack (show n)) [] (Const64 n) | n <- constants]
+  m <- either (fail . show) pure (buildModule [host] defs)
+  callProcess "node" ["test/runtime.mjs", T.unpack (renderWat m), show (B.unpack (encode m))]
