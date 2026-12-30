@@ -69,8 +69,14 @@ specialize (ModuleWith res imports fs exports) =
             guard (length code <= length body)
             pure (Function sig locals code)
       | otherwise = original
-    allocation (StructNew _) = True
-    allocation _ = False
+    allocation (Call (FuncIdx i)) =
+      case Seq.lookup (fromIntegral i) targets of
+        Just (Right (Function _ _ ops)) -> any constructs ops
+        _ -> False
+    allocation op = constructs op
+    constructs (StructNew _) = True
+    constructs (IfSig _ yes no) = any constructs yes || any constructs no
+    constructs _ = False
 
     execute :: Function -> [Value] -> Eval [Value]
     execute (Function (FunctionType _ rs) _ ops) args = do

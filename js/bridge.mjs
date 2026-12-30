@@ -94,3 +94,41 @@ export function writeUtf8(memory, ptr, text, capacity) {
   dest.set(bytes)
   return bytes.length
 }
+
+// Borrow a caller-reserved slice for synchronous batches. The same array
+// is reused. Only [0, length) is current, copy it before retaining data.
+export function batchI32(scan, memory, ptr, capacity) {
+  if (typeof scan !== 'function' || !(memory instanceof WebAssembly.Memory))
+    throw new TypeError('Expected scan and Wasm memory')
+  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 0x7fffffff ||
+      !Number.isInteger(ptr) || ptr < 0 || ptr % 4 || ptr + capacity * 4 > memory.buffer.byteLength)
+    throw new RangeError('Invalid i32 batch slice')
+  if (new Uint8Array(new Uint32Array([1]).buffer)[0] !== 1)
+    throw new TypeError('i32 batch views require little-endian memory')
+  let buffer, data, busy = false
+  function refresh() {
+    if (buffer !== memory.buffer) {
+      buffer = memory.buffer
+      data = new Int32Array(buffer, ptr, capacity)
+    }
+  }
+  return function deliver(state, count, consume) {
+    check('i32', state, 'state')
+    check('i32', count, 'count')
+    if (typeof consume !== 'function') throw new TypeError('Expected batch consumer')
+    if (busy) throw new Error('Reentrant batch')
+    busy = true
+    try {
+      while (count > 0) {
+        const length = Math.min(count, capacity)
+        state = scan(state, length, ptr | 0)
+        check('i32', state, 'scan result')
+        refresh()
+        const result = consume(data, length)
+        if (typeof result?.then === 'function') throw new TypeError('Expected synchronous consumer')
+        count -= length
+      }
+      return state
+    } finally { busy = false }
+  }
+}

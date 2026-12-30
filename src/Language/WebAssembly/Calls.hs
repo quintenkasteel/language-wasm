@@ -1,7 +1,8 @@
 -- | Call optimizations on validated functions. Neither pass changes indices.
-module Language.WebAssembly.Calls (tailLoops, inlineSmall) where
+module Language.WebAssembly.Calls (tailLoops, inlineSmall, inlineHot) where
 
 import Control.Monad.Trans.State.Strict (State, get, put, runState)
+import qualified Data.Set as S
 import qualified Data.Sequence as Seq
 import Data.Word (Word32)
 import Language.WebAssembly.AST
@@ -46,14 +47,21 @@ tailLoops (ModuleWith r imports fs exports) =
 -- imports. The input snapshot prevents recursive expansion. All eligible
 -- callees share one scratch area because their live ranges never overlap.
 inlineSmall :: Module -> Module
-inlineSmall (ModuleWith r imports fs exports) =
+inlineSmall = inlineWhere (const True) 12 64
+
+-- | Spend a larger per-caller budget only on observed hot targets.
+inlineHot :: S.Set FuncIdx -> Module -> Module
+inlineHot hot = inlineWhere (`S.member` hot) 36 96
+
+inlineWhere :: (FuncIdx -> Bool) -> Int -> Int -> Module -> Module
+inlineWhere eligible limit allowance (ModuleWith r imports fs exports) =
   ModuleWith r imports (map change fs) exports
   where
     imported = length imports
     candidates = Seq.fromList (map candidate fs)
     candidate (Function (FunctionType ps rs) ls ops)
       | length ps + length ls <= 8 && all (== I32) (ps ++ rs ++ ls)
-        && length ops <= 12 && all straight ops = Just (length ps,length ls,ops)
+        && length ops <= limit && all straight ops = Just (length ps,length ls,ops)
       | otherwise = Nothing
     straight op = case op of
       Call (FuncIdx i) -> fromIntegral i < imported
@@ -68,7 +76,7 @@ inlineSmall (ModuleWith r imports fs exports) =
         Nothing -> False
     change (Function sig@(FunctionType ps _) ls body) =
       let base = fromIntegral (length ps + length ls)
-          (ops,(_,slots)) = runState (visit base body) (64,0)
+          (ops,(_,slots)) = runState (visit base body) (allowance,0)
       in Function sig (ls ++ replicate slots I32) ops
     visit :: Word32 -> [Instruction] -> State (Int,Int) [Instruction]
     visit base = fmap concat . mapM (expand base)
@@ -79,17 +87,26 @@ inlineSmall (ModuleWith r imports fs exports) =
         yes <- visit base xs
         no <- visit base ys
         pure [IfSig t yes no]
-      Call (FuncIdx i) | Just (Just (arity,locals,ops)) <- Seq.lookup (fromIntegral i - imported) candidates -> do
+      Call (FuncIdx i) | eligible (FuncIdx i), Just (Just (arity,locals,ops)) <- Seq.lookup (fromIntegral i - imported) candidates -> do
         (budget,slots) <- get
         let slot n = LocalIdx (base + fromIntegral n)
             store = [LocalSet (slot n) | n <- reverse [0..arity-1]]
             clear = concat [[I32Const 0,LocalSet (slot n)] | n <- [arity..arity+locals-1]]
-            code = store ++ clear ++ map (rename base) ops
+            -- A unary expression can consume its argument in place.
+            direct = case (arity,locals,ops) of
+              (1,0,LocalGet (LocalIdx 0):rest) | not (any localOp rest) -> Just rest
+              _ -> Nothing
+            code = maybe (store ++ clear ++ map (rename base) ops) id direct
+            needed = maybe (arity+locals) (const 0) direct
             cost = max 1 (length code - 1)
         if budget < cost then pure [op] else do
-          put (budget-cost,max slots (arity+locals))
+          put (budget-cost,max slots needed)
           pure code
       _ -> pure [op]
+    localOp (LocalGet _) = True
+    localOp (LocalSet _) = True
+    localOp (LocalTee _) = True
+    localOp _ = False
     rename base op = case op of
       LocalGet i -> LocalGet (offset i)
       LocalSet i -> LocalSet (offset i)

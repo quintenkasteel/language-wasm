@@ -127,7 +127,7 @@ a wrapping addition of 12, a host report, and the return of that same value.
 The unoptimized example is also emitted for differential testing.
 
 The pass considers functions with i32 parameters and results that construct
-a struct at the top level. It limits evaluation to 256 instruction visits
+a struct directly or through a constructor helper. It limits evaluation to 256 instruction visits
 per candidate. It preserves void callbacks in order and abandons the
 rewrite when it cannot account for an effect, trap or escaping reference.
 Use `compileWith` or `optimizeWith` for explicit pass selection. The
@@ -150,8 +150,8 @@ leave a written prefix. See [the Canopy example](canopy/Main.hs).
 
 For SIMD targets, insert `VectorizeScans` after `SpecializeGC` and
 `FoldIntegers`, before `InlineSmall`. The pass recognizes the checked
-`scanI32` loop when the step reduces to a pure wrapping addition by
-a constant. It writes four successive states per store and runs the
+`scanI32` loop when the step reduces to a pure wrapping sequence of
+constant additions, subtractions and multiplications. It writes four successive states per store and runs the
 original loop for up to three remaining states. Calls with side effects,
 unknown steps and other loop shapes stay scalar. See the pass order in
 [canopy/Main.hs](canopy/Main.hs) and [measurements](benchmark/README.md#buffered-updates).
@@ -162,6 +162,67 @@ self tail calls in procedures without extra locals to loop branches.
 The second inlines small, straight-line i32 functions with a code growth
 budget and reusable scratch locals. Neither changes function indices.
 See [batch timings](benchmark/README.md#one-million-canopy-updates).
+
+### Compiling collection operations
+
+`Language.WebAssembly.Pipeline` specializes a single polymorphic stage list
+at an `Int32` or `Int64` use site. The first numeric argument is a type
+witness. The generated function takes the initial accumulator, signed
+row count and unsigned byte offset at runtime.
+
+```haskell
+stages :: Num a => [Stage a]
+stages = [MultiplyBy 3, AddBy 7, KeepAbove 0, MaskBy 65535, KeepBelow 50000]
+
+small = foldPacked "small" (0 :: Int32) stages Sum
+wide  = foldPacked "wide"  (0 :: Int64) stages Sum
+field = foldField "field" (0 :: Int32) 2 1 stages Sum
+```
+
+Add the resulting procedures to a program with memory. The field example
+returns a `Maybe Procedure` projecting the second value of each two-value
+record. The loop checks the whole input, reads one field per row, uses
+signed comparisons and selects the updated or previous accumulator.
+All arithmetic wraps. Maps and predicates must be pure and total because
+later operations may run even on discarded rows. The compiler backend
+must supply these stages explicitly. This API covers integer pipelines
+with sum, product or XOR reductions.
+
+### Delivering effects in chunks
+
+For state reports that can wait, pass a pure scan and a reserved,
+four-byte-aligned memory slice to the JS bridge. This example reserves
+16 KiB starting at byte offset zero. Avoid overlap with application data.
+
+```js
+import { batchI32 } from './js/bridge.mjs'
+const { scan, memory } = instance.exports
+const deliver = batchI32(scan, memory, 0, 4096)
+const finalState = deliver(seed, count, (data, length) => {
+  for (let i = 0; i < length; i++) report(data[i])
+})
+```
+
+Only the first `length` entries are current. Copy before retaining them.
+The adapter reuses its view until memory grows. Consume synchronously and
+avoid growing memory while reading. An exception stops later chunks.
+The current chunk has already been computed. Use the original synchronous
+import if a callback must affect the very next step.
+
+### Profile-guided inlining
+
+Build a training module with `Language.WebAssembly.Profile.instrument`.
+Exercise representative inputs and read the i64 globals named
+`profile:<symbol>` as BigInt counts. Recompile the same program with
+`compileHot passes threshold counts program`. The training counters stay
+out of the release module. A hot function can be inlined at any of its
+direct call sites, even a cold site. Eligible i32 bodies have at most 36
+straight-line instructions and each caller gets a growth budget of 96.
+Omit `InlineSmall` from the supplied passes for selective inlining.
+Measure again on production workloads before enabling it by default.
+
+See the [training and compilation example](optimizations/Main.hs) and
+[comparisons](benchmark/README.md#combined-optimizations).
 
 ## Benchmarks
 

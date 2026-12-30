@@ -113,10 +113,16 @@ main = hspec $ do
             out <- either (fail . show) pure (generate (addStep n))
             callProcess "node" ["test/scan.mjs", show (B.unpack (C.wasm out)), show n]
       mapM_ verify [0,1,-1,minBound,maxBound,-334455]
-    it "retains scalar calls when the target can trap or has observable effects" $ do
+    it "round trips affine vector instructions including a negative scale" $ do
+      let body = addStep 3 ++ [C.Emit (I32Const (-4)), C.Emit I32Mul, C.Emit (I32Const 7), C.Emit I32Sub]
+      out <- either (fail . show) pure (generate body)
+      C.wat out `shouldSatisfy` T.isInfixOf "i32x4.mul"
+      decode (C.wasm out) `shouldBe` Right (toModule (C.validated out))
+      parseWat (C.wat out) `shouldBe` Right (toModule (C.validated out))
+    it "retains scalar calls for traps, effects and nonlinear steps" $ do
       let cases = [[C.Get "x",C.Emit (I32Const 0),C.Emit I32DivS],
                    [C.Emit MemorySize,C.Emit Drop] ++ addStep 12,
-                   [C.Get "x",C.Emit (I32Const 2),C.Emit I32Mul]]
+                   [C.Get "x",C.Get "x",C.Emit I32Mul]]
       mapM_ (\body -> fmap C.wasm (generate body) `shouldBe` fmap C.wasm (C.compile (program body))) cases
   describe "call optimizations" $ do
     let x = LocalIdx 0
@@ -140,6 +146,11 @@ main = hspec $ do
     it "does not reuse locals that must be reset on recursive entry" $ do
       let f = Function unary [I32] [LocalGet y,ReturnCall self]
       runPass TailLoops [f] `shouldBe` Right (Module [] [f] [])
+    it "inlines unary expressions without extra locals" $ do
+      let ops = [LocalGet x,I32Const 3,I32Mul]
+          helper = Function unary [] ops
+          caller = Function unary [] [LocalGet x,Call self]
+      runPass InlineSmall [helper,caller] `shouldBe` Right (Module [] [helper,helper] [])
     it "inlines twice using one scratch area with freshly cleared locals" $ do
       let helper = Function unary [I32] [LocalGet y,LocalGet x,LocalSet y]
           caller = Function unary [] [LocalGet x,Call self,Call self]

@@ -72,3 +72,11 @@ jobs:
           NODE_ONLY=1 node benchmark/updates.cjs
           NODE_ONLY=1 node benchmark/updates.cjs --buffer
           node benchmark/tiers.cjs node
+      - name: Check optimized kernels, profile feedback and batched FFI
+        run: |
+          stack --system-ghc --no-install-ghc run wasm-optimizations
+          for variant in plain fast profile hot; do
+            wasm-tools validate --features=-all,wasm3 "opt-$variant.wasm"
+          done
+          node optimizations/check.mjs
+          node benchmark/combined.mjs

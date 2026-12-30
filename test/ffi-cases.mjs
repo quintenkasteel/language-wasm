@@ -1,4 +1,4 @@
-import { connect, readUtf8, writeUtf8 } from '../js/bridge.mjs'
+import { batchI32, connect, readUtf8, writeUtf8 } from '../js/bridge.mjs'
 
 export async function exercise(assert, bytes, abi) {
   const module = await WebAssembly.compile(bytes)
@@ -79,4 +79,31 @@ export async function exercise(assert, bytes, abi) {
   const asyncHost = (await connect(module, abi, {host: {...hosts, callback: async () => 1}})).api
   assert.throws(() => asyncHost.callJS(0), /result expected i32/)
   assert.equal(api.callJS(21), 43)
+
+  const scratch = new WebAssembly.Memory({initial:1})
+  const deliver = batchI32((x, n, p) => {
+    const out = new Int32Array(scratch.buffer, p, n)
+    for (let i=0; i<n; i++) out[i] = ++x
+    return x
+  }, scratch, 8, 3)
+  let previous, chunks = 0
+  assert.equal(deliver(0, 7, (data,n) => {
+    assert.equal(n, chunks === 2 ? 1 : 3)
+    assert.equal(data[0], chunks * 3 + 1)
+    if (chunks === 1) {
+      assert.equal(data, previous)
+      scratch.grow(1)
+    }
+    if (chunks === 2) assert.notEqual(data, previous)
+    previous = data
+    chunks++
+  }), 7)
+  assert.equal(chunks, 3)
+  assert.throws(() => deliver(0, 3, () => deliver(0, 1, () => {})), /Reentrant/)
+  assert.throws(() => deliver(0, 2, () => Promise.resolve()), /synchronous/)
+  assert.throws(() => deliver(0, 2, () => { throw marker }), e => e === marker)
+  assert.equal(deliver(10, 4, () => {}), 14)
+  assert.equal(deliver(10, -1, () => { throw marker }), 10)
+  assert.throws(() => batchI32(api.double, scratch, 3, 10), RangeError)
+  assert.throws(() => batchI32(api.double, scratch, 0, 0), RangeError)
 }

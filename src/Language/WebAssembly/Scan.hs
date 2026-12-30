@@ -35,12 +35,20 @@ vectorizeScans (ModuleWith r imports fs exports) =
       , prefix == scanPrefix, result == state
       , LocalGet _ : LocalGet _ : Call i@(FuncIdx k) : _ <- ops
       , ops == scalar i
-      , Just (Function (FunctionType [I32] [I32]) [] [LocalGet arg,I32Const delta,I32Add])
+      , Just (Function (FunctionType [I32] [I32]) [] step)
           <- Seq.lookup (fromIntegral k - length imports) defs
-      , arg == LocalIdx 0 =
-          Function sig [V128] (prefix ++ vectorPart delta ++
+      , Just (factor,delta) <- affine step =
+          Function sig [V128] (prefix ++ (if factor == 1 then vectorPart delta else affinePart factor delta) ++
             [LocalGet count, If Nothing [loop] [], LocalGet state])
     change f = f
+    -- Symbolically compose only total operations with constant operands.
+    affine (LocalGet (LocalIdx 0):rest) = go 1 0 rest
+    affine _ = Nothing
+    go a b [] = Just (a,b)
+    go a b (I32Const n:I32Add:xs) = go a (b+n) xs
+    go a b (I32Const n:I32Sub:xs) = go a (b-n) xs
+    go a b (I32Const n:I32Mul:xs) = go (a*n) (b*n) xs
+    go _ _ _ = Nothing
     scalar i =
       [ LocalGet ptr, LocalGet state, Call i, LocalTee state, Access Store32 (MemArg 2 0)
       , LocalGet ptr, I32Const 4, I32Add, LocalSet ptr
@@ -69,4 +77,39 @@ vectorPart delta =
   where
     lanes = LocalIdx 3
     add = Simd "i32x4.add" Nothing []
-    constant xs = Simd "v128.const" Nothing [fromIntegral (shiftR x n) | x<-xs, n<-[0,8,16,24]]
+
+constant :: [Int32] -> Instruction
+constant xs = Simd "v128.const" Nothing [fromIntegral (shiftR x n) | x<-xs, n<-[0,8,16,24]]
+
+-- For f(x) = ax+b, seed lanes with f^1 through f^4. Applying f^4
+-- independently to each lane advances the whole vector by four steps.
+-- This also works for even and zero multipliers (no inverse required).
+affinePart :: Int32 -> Int32 -> [Instruction]
+affinePart a b =
+  [ LocalGet count, I32Const 4, I32GeU
+  , If Nothing
+      [ LocalGet state, Simd "i32x4.splat" Nothing []
+      , constant [a,a2,a3,a4], mul, constant [b,b2,b3,b4], add, LocalSet lanes
+      , Loop Nothing
+          [ LocalGet ptr, LocalGet lanes, Simd "v128.store" (Just (MemArg 2 0)) []
+          , LocalGet ptr, I32Const 16, I32Add, LocalSet ptr
+          , LocalGet count, I32Const 4, I32Sub, LocalTee count
+          , I32Const 4, I32GeU
+          , If Nothing
+              [ LocalGet lanes, constant (replicate 4 a4), mul
+              , constant (replicate 4 b4), add, LocalSet lanes, Br (LabelIdx 1)
+              ] []
+          ]
+      , LocalGet lanes, Simd "i32x4.extract_lane" Nothing [3], LocalSet state
+      ] []
+  ]
+  where
+    lanes = LocalIdx 3
+    mul = Simd "i32x4.mul" Nothing []
+    add = Simd "i32x4.add" Nothing []
+    a2 = a*a
+    a3 = a2*a
+    a4 = a3*a
+    b2 = b*a+b
+    b3 = b2*a+b
+    b4 = b3*a+b

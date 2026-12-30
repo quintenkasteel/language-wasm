@@ -1,5 +1,53 @@
 # Native Wasm versus equivalent JavaScript
 
+## Combined optimizations
+
+Run from the checkout with Node 24 and Stack.
+
+```sh
+stack run canopy-example > canopy.wat
+stack run wasm-optimizations
+node optimizations/check.mjs
+node benchmark/combined.mjs
+```
+
+[Per-process medians](combined.csv) come from five Node 24.24 processes
+on a shared Linux worker. Each runs nine warmups and 21 timed samples
+per variant, rotating order within each workload. The table shows the
+median of the process medians in milliseconds per million iterations.
+Startup, training and allocation of input buffers are excluded.
+
+| Workload | Best JS | Baseline Wasm | Optimized Wasm |
+|---|---:|---:|---:|
+| State reporting | 10.201 | 22.660 | 14.497 |
+| Affine scan | 2.244 | 2.406 | 0.779 |
+| Fused map/filter/fold | 7.778 | — | 1.518 |
+| Integer mix | 8.955 | 8.551 | 8.769 |
+
+No unfused Wasm collection baseline was measured. Profile-guided
+inlining gave no consistent speedup across the five processes.
+
+* The FFI benchmark hashes every state in JS in the same order. The
+  synchronous version makes one import call per state. The chunked
+  version uses a SIMD scan, a reusable 16 KiB slice and 245 calls to
+  the JS consumer. This measures the combined change to computation
+  and delivery. A consumer that must intervene between steps still
+  needs synchronous calls.
+* The affine scan writes each successive value of a wrapping multiply
+  and add. The baseline uses the original scalar step call. Outputs
+  are checked outside the timer.
+* The fold maps, filters twice and sums over packed i32 values. JS
+  variants use a branch, a conditional, a mask or arithmetic shifts.
+  The shift version reads a separate JS-owned copy of the input.
+  The other variants share the Wasm input. The table uses the lowest
+  JS median for this workload.
+* The mix workload repeats four multiply/XOR pairs per step. Both Wasm
+  variants lower tail recursion to a loop. The profile build also
+  inlines the hot helper. Keep profile feedback optional and check
+  the target runtime before shipping it.
+
+The measurements cover isolated kernels. Full Canopy applications can differ.
+
 ## Firefox diagnosis
 
 The older Firefox numbers below came from the Firefox build bundled
