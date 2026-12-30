@@ -205,18 +205,18 @@ column Word64Field = (Load64,3)
 -- the stride to the largest alignment, preserving declaration order.
 layout :: Bool -> [(Text,Column)] -> Maybe Layout
 layout packed fields = do
-  (end,alignment,table) <- foldM place (0,1,M.empty) fields
+  (end,alignment,byName) <- foldM place (0,1,M.empty) fields
   let size = pad end alignment
   guard (size > 0 && size <= toInteger (maxBound::Word32))
-  pure (Layout (fromInteger size) table)
+  pure (Layout (fromInteger size) byName)
   where
     pad n a = ((n+a-1) `div` a)*a
-    place (n,largest,table) (key,c) = do
-      guard (M.notMember key table)
+    place (n,largest,byName) (key,c) = do
+      guard (M.notMember key byName)
       let bytes = 2 ^ snd (column c)
           a = if packed then 1 else bytes
           pos = pad n a
-      pure (pos+bytes,max largest a,M.insert key (c,fromInteger pos) table)
+      pure (pos+bytes,max largest a,M.insert key (c,fromInteger pos) byName)
 
 foldColumn :: Packed a => Text -> a -> Layout -> Text -> [Stage a] -> Reduction -> Maybe Procedure
 foldColumn name witness l key stages reduction = do

@@ -204,8 +204,8 @@ type Numbering = State (Int,M.Map (Number,Number,Instruction) Number)
 
 fresh :: Numbering Number
 fresh = do
-  (n,table) <- get
-  put (n+1,table)
+  (n,interned) <- get
+  put (n+1,interned)
   pure (Fresh n)
 
 numberValues :: [Instruction] -> [Instruction]
@@ -218,14 +218,14 @@ numberValues body = fst (evalState (visit M.empty [] body) (0,M.empty))
       ids <- mapM (const fresh) keys
       pure (M.union (M.fromList (zip keys ids)) env)
     intern a b op = do
-      (n,table) <- get
+      (n,interned) <- get
       let key | a > b && op `elem` commutative = (b,a,op)
               | otherwise = (a,b,op)
-      case M.lookup key table of
+      case M.lookup key interned of
         Just v -> pure v
         Nothing -> do
           let v = Fresh n
-          put (n+1,M.insert key v table)
+          put (n+1,M.insert key v interned)
           pure v
     visit :: Numbers -> [Instruction] -> [Instruction] -> Numbering ([Instruction],Numbers)
     visit env acc [] = pure (reverse acc,env)
@@ -257,7 +257,7 @@ numberValues body = fst (evalState (visit M.empty [] body) (0,M.empty))
         visit next (op:acc) rest
       where
         nested loop build xs = do
-          start <- if loop then invalidate env xs else pure env
-          (ops,end) <- visit start [] xs
+          initialNumbers <- if loop then invalidate env xs else pure env
+          (ops,end) <- visit initialNumbers [] xs
           next <- if any branches xs then invalidate env xs else pure end
           visit next (build ops:acc) rest
