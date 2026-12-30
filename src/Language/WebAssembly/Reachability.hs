@@ -2,6 +2,7 @@
 -- order because resolving an import is observable at instantiation.
 module Language.WebAssembly.Reachability (compact) where
 
+import Data.List (mapAccumL)
 import qualified Data.Map.Strict as M
 import Data.Maybe (maybeToList)
 import qualified Data.Set as S
@@ -32,7 +33,19 @@ compact checked = (ModuleWith resources imports kept (map reexport exports), ind
       LoopSig _ xs -> concatMap edges xs
       IfSig _ xs ys -> concatMap edges xs ++ concatMap edges ys
       _ -> []
-    indices = M.fromAscList (zip (S.toAscList live) ids)
+    -- Retain the identity of every function observable as a reference.
+    -- Only direct calls may share an implementation. Index equality in
+    -- the original bodies includes their call targets and local types.
+    pinned = S.fromList (roots ++ declaredFunctions r)
+    choose seen (i,f)
+      | S.notMember i live || S.member i pinned = (seen,(i,i))
+      | Just first <- M.lookup f seen = (seen,(i,first))
+      | otherwise = (M.insert f i seen,(i,i))
+    representatives = M.fromAscList (snd (mapAccumL choose M.empty defs))
+    unique i = M.findWithDefault i i representatives
+    retained = filter (\i -> unique i == i) (S.toAscList live)
+    dense = M.fromAscList (zip retained ids)
+    indices = M.fromSet (\i -> dense M.! unique i) live
     -- Only roots and outgoing edges of live definitions are remapped.
     remap i = indices M.! i
     rename op = case op of
@@ -43,7 +56,7 @@ compact checked = (ModuleWith resources imports kept (map reexport exports), ind
     reexport (Export name i) = Export name (remap i)
     reexport other = other
     kept = [Function sig locals (rewrite (map rename) ops)
-           | (i,Function sig locals ops) <- defs, S.member i live]
+           | (i,Function sig locals ops) <- defs, S.member i live, unique i == i]
     resources = r
       { start = remap <$> start r
       , elements = [(p,map remap group) | (p,group) <- elements r]

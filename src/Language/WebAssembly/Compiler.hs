@@ -85,10 +85,12 @@ compileOptimized = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeG
 -- loops may skip work. Keep the ordinary preset for smaller binaries.
 compileFast :: Program -> Either LinkError Artifact
 compileFast = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeGC,FoldIntegers,
-                           FastForward,VectorizeScans,TailLoops,InlineSmall,FuseLocals,FoldIntegers]
+                           ScalarReplace,FastForward,VectorizeScans,TailLoops,InlineSmall,
+                           HoistInvariants,ReuseExpressions,FuseLocals,FoldIntegers]
 
--- | Apply the throughput preset, remove unreachable definitions and
--- omit debug names. Only live symbols appear in the final index map.
+-- | Apply the throughput preset, remove unreachable definitions, merge
+-- identical private functions and omit debug names. Only live symbols
+-- appear in the final index map. Merged symbols share a function index.
 compileRelease :: Program -> Either LinkError Artifact
 compileRelease p = do
   fast <- compileFast p

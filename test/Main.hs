@@ -3,7 +3,8 @@ module Main where
 
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
-import Control.Monad (when)
+import Control.Monad (foldM, when)
+import Data.Int (Int32)
 import qualified Language.WebAssembly.Core as Core
 import qualified Language.WebAssembly.Core.AST as W
 import qualified Language.WebAssembly.JavaScript as JS
@@ -43,8 +44,131 @@ constantRoundTrip t op n = case validate m of
              in readSigned payload == Just n
   where m = Module [] [Function (Signature [] (Just t)) [] [op]] []
 
+-- An independent evaluator for the total i32 test fragment. Reject any
+-- unexpected output rather than interpreting it as an identity.
+checkReuse :: Int32 -> Int32 -> Bool -> Bool -> Bool
+checkReuse a b takeLeft overwrite =
+  let x = LocalIdx 0
+      y = LocalIdx 1
+      z = LocalIdx 2
+      multiply = [LocalGet x,LocalGet y,I32Mul]
+      assign = multiply ++ [LocalSet z]
+      change = if overwrite then [LocalGet z,LocalSet x] else []
+      code = assign ++ [I32Const (if takeLeft then 1 else 0),
+        If Nothing change assign,LocalGet z,LocalGet y,LocalGet x,I32Mul,I32Add]
+      m = Module [] [Function (Signature [I32,I32] (Just I32)) [I32] code] []
+      evaluate ops = snd <$> foldM eval (Map.fromList [(x,a),(y,b),(z,0)],[]) ops
+      eval (env,stack) op = case (op,stack) of
+        (I32Const n,_) -> Just (env,n:stack)
+        (LocalGet i,_) -> do n <- Map.lookup i env
+                             pure (env,n:stack)
+        (LocalSet i,n:ns) -> Just (Map.insert i n env,ns)
+        (LocalTee i,n:_) -> Just (Map.insert i n env,stack)
+        (I32Mul,n:k:ns) -> Just (env,k*n:ns)
+        (I32Add,n:k:ns) -> Just (env,k+n:ns)
+        (If Nothing yes no,n:ns) -> foldM eval (env,ns) (if n == 0 then no else yes)
+        _ -> Nothing
+      expected = Just [a*b + (if takeLeft && overwrite then a*b else a)*b]
+  in case fmap toModule (validate m >>= optimizeWith [ReuseExpressions,FuseLocals]) of
+    Right (Module _ [Function _ _ ops] _) -> evaluate code == expected && evaluate ops == expected
+    _ -> False
+
 main :: IO ()
 main = hspec $ do
+  describe "integer expression availability" $ do
+    it "agrees with wrapping arithmetic after conditional reassignment" $
+      property (withMaxSuccess 1000 checkReuse)
+    let x = LocalIdx 0
+        y = LocalIdx 1
+        z = LocalIdx 2
+        f ops = Module [] [Function (Signature [I32,I32] (Just I32)) [I32] ops] []
+        verify pass input expected =
+          fmap toModule (validate (f input) >>= optimizeWith [pass]) `shouldBe` Right (f expected)
+        productOps = [LocalGet x,LocalGet y,I32Mul]
+        save = productOps ++ [LocalSet z]
+        saved = [LocalGet z]
+        write i = [I32Const 4,LocalSet i]
+    it "shares a commutative expression across both arms of a join" $ do
+      let join = [LocalGet x,If Nothing save save]
+      verify ReuseExpressions (join ++ [LocalGet y,LocalGet x,I32Mul]) (join ++ saved)
+    it "reuses a dominating assignment inside a conditional" $ do
+      let choose left = save ++ [LocalGet x,If (Just I32) left [I32Const 0]]
+      verify ReuseExpressions (choose productOps) (choose saved)
+    it "invalidates the source and result of an expression on either path" $ do
+      let changed i = save ++ [LocalGet y,If Nothing (write i) []] ++ productOps
+      mapM_ (\i -> verify ReuseExpressions (changed i) (changed i)) [x,y,z]
+    it "does not assume a write dominates an early branch" $ do
+      let ops = [LocalGet y,If Nothing ([Br (LabelIdx 0)] ++ save) save] ++ productOps
+      verify ReuseExpressions ops ops
+    it "does not reuse values from a previous loop iteration" $ do
+      let ops = save ++ [Loop Nothing (productOps ++ [Drop] ++ write x ++
+                  [LocalGet y,BrIf (LabelIdx 0)])] ++ productOps
+      verify ReuseExpressions ops ops
+    it "preserves both evaluations of possible traps" $ do
+      let divide = [LocalGet x,LocalGet y,I32DivS]
+          ops = divide ++ [LocalSet z] ++ divide
+      verify ReuseExpressions ops ops
+    it "moves a single invariant assignment without changing branch depths" $ do
+      let body = [LocalGet y,BrIf (LabelIdx 0)]
+      verify HoistInvariants [Loop Nothing (save ++ body),LocalGet z]
+        (save ++ [Loop Nothing body,LocalGet z])
+    it "preserves the stack result of an invariant tee" $
+      verify HoistInvariants [Loop (Just I32) (productOps ++ [LocalTee z])]
+        (save ++ [Loop (Just I32) saved])
+    it "keeps loop-carried inputs and multiply assigned destinations inside" $ do
+      let changed i = [Loop Nothing (save ++ [LocalGet y,If Nothing (write i) []]),LocalGet z]
+      mapM_ (\i -> verify HoistInvariants (changed i) (changed i)) [x,y,z]
+  describe "record scalar replacement" $ do
+    let t = TypeIdx 0
+        r = emptyResources{recTypes=[Struct [Field I32 True,Field I64 False]]}
+        ref = LocalIdx 0
+        get = LocalGet ref
+        build extra ops = ModuleWith r [Import "host" "f" (Signature [] (Just I32))]
+          [Function (Signature [] (Just I32)) (Ref Nullable t:extra) ops] []
+        args = [Call (FuncIdx 0),I64Const 5]
+        prefix = args ++ [StructNew t,LocalSet ref]
+        readField = [get,StructGet t 0]
+        run m = fmap toModule (validate m >>= optimizeWith [ScalarReplace])
+    it "stores fields in reverse stack order and preserves effectful initialization" $ do
+      let arm = [LocalGet (LocalIdx 1)]
+          original = prefix ++ [I32Const 0,If (Just I32) readField readField]
+          reduced = args ++ [LocalSet (LocalIdx 2),LocalSet (LocalIdx 1),I32Const 0,If (Just I32) arm arm]
+      run (build [] original) `shouldBe` Right (build [I32,I64] reduced)
+    it "keeps aliased, mutated or reassigned objects" $ do
+      let cases = [[get,Drop],[get,I32Const 42,StructSet t 0],[RefNull t,LocalSet ref]]
+          unchanged ops = let m = build [] (prefix ++ ops ++ readField) in run m `shouldBe` Right m
+      mapM_ unchanged cases
+  describe "release function merging" $ do
+    let proc name = C.Procedure name [] Nothing []
+        helper name = proc name [C.Emit Unreachable]
+        entry = proc "entry" [C.Invoke "a",C.Invoke "b"]
+        program r es = C.Program r [] [helper "a",helper "b",entry] (("entry","entry"):es) []
+        compileIt = either (fail . show) pure . C.compileRelease
+    it "shares identical private definitions and remaps calls and symbols" $ do
+      a <- compileIt (program emptyResources [])
+      C.functionIndices a `shouldBe` Map.fromList [("a",FuncIdx 0),("b",FuncIdx 0),("entry",FuncIdx 1)]
+      let Module _ defs _ = toModule (C.validated a)
+      map (\(Function _ _ ops) -> ops) defs `shouldBe` [[Unreachable],[Call (FuncIdx 0),Call (FuncIdx 0)]]
+      decode (C.wasm a) `shouldBe` Right (toModule (C.validated a))
+    it "preserves the identity of exported, table-visible and declared functions" $ do
+      let tableRes = emptyResources{table=Just (Limits 2 Nothing),elements=[(0,[FuncIdx 0,FuncIdx 1])]}
+          declared = emptyResources{declaredFunctions=[FuncIdx 0,FuncIdx 1]}
+          distinct p = do
+            a <- compileIt p
+            C.functionIndices a `shouldBe` Map.fromList [("a",FuncIdx 0),("b",FuncIdx 1),("entry",FuncIdx 2)]
+      mapM_ distinct [program emptyResources [("a","a"),("b","b")],program tableRes [],program declared []]
+    it "reduces repeated private code even with debug names excluded from both sizes" $ do
+      let names = [T.pack ("helper" ++ show n) | n <- [1..128::Int]]
+          unary name = C.Procedure name [("x",I32)] (Just I32) []
+          ops = concat (replicate 4 [C.Emit (I32Const 31),C.Emit I32Mul,C.Emit (I32Const 19),C.Emit I32Xor])
+          functions = [unary name (C.Get "x":ops) | name <- names]
+          root = unary "root" (C.Get "x":map C.Invoke names)
+          p = C.Program emptyResources [] (root:functions) [("run","root")] []
+      fast <- either (fail . show) pure (C.compileFast p)
+      compact <- compileIt p
+      let bytes = encode . C.validated
+      B.length (bytes compact) `shouldSatisfy` (< B.length (bytes fast))
+      decode (bytes compact) `shouldBe` Right (toModule (C.validated compact))
   describe "multi-value control" $ do
     let pair = FunctionType [] [I32,I64]
         pairModule ops = Module [] [Function pair [] ops] []

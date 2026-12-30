@@ -1,7 +1,7 @@
 -- | Bounded partial evaluation of immutable, locally constructed WasmGC
 -- values. Only total integer expressions may be duplicated. A failed
 -- proof leaves the entire function unchanged.
-module Language.WebAssembly.Specialize (specialize) where
+module Language.WebAssembly.Specialize (specialize, scalarReplace) where
 
 import Control.Monad (guard)
 import Control.Monad.Trans.State.Strict (StateT, evalStateT, get, put)
@@ -142,3 +142,56 @@ specialize (ModuleWith res imports fs exports) =
           guard (length a + length b < 64)
           next (Scalar (combine op a b) : xs)
         _ -> fail "unsupported operation or possible trap"
+
+-- | Replace a fresh record stored at function scope when its only
+-- subsequent uses are reads of individual fields. Values stay in the
+-- original evaluation order, including effectful field initializers.
+-- Reject aliases, writes and any other use of the reference.
+scalarReplace :: Module -> Module
+scalarReplace (ModuleWith r imports fs exports) =
+  ModuleWith r imports (map change fs) exports
+  where
+    types = Seq.fromList (recTypes r)
+    change (Function sig@(FunctionType ps _) locals body) =
+      let base = length ps + length locals
+          (extra,ops) = scan base (16::Int) body
+      in Function sig (locals ++ extra) ops
+    scan _ _ [] = ([],[])
+    scan _ 0 xs = ([],xs)
+    scan base fuel (StructNew ty@(TypeIdx k):store:rest)
+      | Just (Struct fields) <- Seq.lookup (fromIntegral k) types
+      , length fields <= 8
+      , let values = [t | Field t _ <- fields]
+      , all (`elem` [I32,I64,F32,F64,V128]) values
+      , Just (ref,uses) <- binding store rest =
+          let slots = take (length fields) (map LocalIdx [fromIntegral base..])
+          in case projections ref ty (Seq.fromList slots) uses of
+            Just reduced ->
+              let (extra,ops) = scan (base + length fields) (fuel-1) reduced
+              in (values ++ extra,map LocalSet (reverse slots) ++ ops)
+            Nothing ->
+              let (extra,ops) = scan base (fuel-1) rest
+              in (extra,StructNew ty:store:ops)
+    scan base fuel (op:rest) =
+      let (extra,ops) = scan base fuel rest
+      in (extra,op:ops)
+    binding (LocalSet ref) rest = Just (ref,rest)
+    binding (LocalTee ref) rest = Just (ref,LocalGet ref:rest)
+    binding _ _ = Nothing
+
+projections :: LocalIdx -> TypeIdx -> Seq.Seq LocalIdx -> [Instruction] -> Maybe [Instruction]
+projections ref ty slots = walk
+  where
+    walk [] = Just []
+    walk (LocalGet i:StructGet t field:rest)
+      | i == ref && t == ty = do
+          slot <- Seq.lookup (fromIntegral field) slots
+          (LocalGet slot :) <$> walk rest
+    walk (op:rest) = (:) <$> check op <*> walk rest
+    check (LocalGet i) | i == ref = Nothing
+    check (LocalSet i) | i == ref = Nothing
+    check (LocalTee i) | i == ref = Nothing
+    check (BlockSig t xs) = BlockSig t <$> walk xs
+    check (LoopSig t xs) = LoopSig t <$> walk xs
+    check (IfSig t xs ys) = IfSig t <$> walk xs <*> walk ys
+    check op = Just op
