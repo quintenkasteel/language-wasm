@@ -1,0 +1,9 @@
+options(
+  pkgtype: { "kind": "foreign_library" },
+  link: {
+    "wasm": {
+      "export-memory-name": "memory",
+      "heap-start-address": 2097152,
+    },
+  },
+)

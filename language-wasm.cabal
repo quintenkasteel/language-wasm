@@ -6,7 +6,7 @@ category: Language
 build-type: Simple
 license: NONE
 data-files: js/bridge.mjs
-extra-source-files: optimizations/cases.mjs, benchmark/speed.mjs, benchmark/speed.csv, optimizations/train.mjs, optimizations/check.mjs, benchmark/combined.mjs, benchmark/combined.csv, benchmark/tiers.cjs, benchmark/firefox.cjs, benchmark/tiers.csv, benchmark/updates.cjs, benchmark/updates.csv, benchmark/run.cjs, benchmark/README.md, benchmark/medians.csv, benchmark/optimized.csv, test/browser.cjs, test/ffi-cases.mjs, test/ffi.mjs, test/resource.mjs, test/scan.mjs, test/golden/ffi.wat, scripts/runtime.py, canopy/run.mjs, scripts/spec.py, scripts/conformance.sh, README.md, test/golden/add.wat, test/golden/gc.wat, test/runtime.mjs
+extra-source-files: benchmark/compare/README.md, benchmark/compare/PLAN.md, benchmark/compare/build.py, benchmark/compare/report.py, benchmark/compare/suite.mjs, benchmark/compare/samples.csv, benchmark/compare/builds.json, benchmark/compare/kernels.js.txt, benchmark/compare/kernels.rs, benchmark/compare/kernels.ts, benchmark/compare/package.json, benchmark/compare/package-lock.json, benchmark/compare/moon/kernels.mbt, benchmark/compare/moon/moon.mod, benchmark/compare/moon/moon.pkg, optimizations/cases.mjs, benchmark/speed.mjs, benchmark/speed.csv, optimizations/train.mjs, optimizations/check.mjs, benchmark/combined.mjs, benchmark/combined.csv, benchmark/tiers.cjs, benchmark/firefox.cjs, benchmark/tiers.csv, benchmark/updates.cjs, benchmark/updates.csv, benchmark/run.cjs, benchmark/README.md, benchmark/medians.csv, benchmark/optimized.csv, test/browser.cjs, test/ffi-cases.mjs, test/ffi.mjs, test/resource.mjs, test/scan.mjs, test/golden/ffi.wat, scripts/runtime.py, canopy/run.mjs, scripts/spec.py, scripts/conformance.sh, README.md, test/golden/add.wat, test/golden/gc.wat, test/runtime.mjs
 
 common defaults
   default-language: Haskell2010
@@ -17,7 +17,7 @@ library
   import: defaults
   hs-source-dirs: src
   build-depends: binary, parsec, transformers
-  other-modules: Language.WebAssembly.Scan, Language.WebAssembly.Calls, Language.WebAssembly.Specialize, Language.WebAssembly.Decode, Language.WebAssembly.Core.Codec, Language.WebAssembly.Core.Validate, Language.WebAssembly.Core.Tree, Language.WebAssembly.Core.Wat
+  other-modules: Language.WebAssembly.Reachability, Language.WebAssembly.Scan, Language.WebAssembly.Calls, Language.WebAssembly.Specialize, Language.WebAssembly.Decode, Language.WebAssembly.Core.Codec, Language.WebAssembly.Core.Validate, Language.WebAssembly.Core.Tree, Language.WebAssembly.Core.Wat
   exposed-modules:
     Language.WebAssembly
     Language.WebAssembly.AST
@@ -73,3 +73,9 @@ executable wasm-optimizations
   hs-source-dirs: optimizations
   main-is: Main.hs
   build-depends: language-wasm, process
+
+executable wasm-compare
+  import: defaults
+  hs-source-dirs: benchmark/compare
+  main-is: Main.hs
+  build-depends: language-wasm

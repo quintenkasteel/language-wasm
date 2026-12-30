@@ -3,7 +3,7 @@
 -- precede definitions even when a caller references a later definition.
 module Language.WebAssembly.Compiler
   ( Program (..), Procedure (..), Statement (..), SourceSpan (..), LinkError (..)
-  , Artifact (..), iterateI32, foldStepsI32, scanI32, compile, compileOptimized, compileFast, compileWith
+  , Artifact (..), iterateI32, foldStepsI32, scanI32, compile, compileOptimized, compileFast, compileRelease, compileWith
   ) where
 
 import Control.Monad (foldM)
@@ -13,7 +13,8 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import Data.Word (Word32)
 import Language.WebAssembly.AST
-import Language.WebAssembly.Binary (encodeNamed)
+import Language.WebAssembly.Binary (encode, encodeNamed)
+import Language.WebAssembly.Reachability (compact)
 import Language.WebAssembly.Optimize (Pass (..), optimizeWith)
 import Language.WebAssembly.Pretty (renderWat)
 import Language.WebAssembly.Scan (scanPrefix)
@@ -85,6 +86,16 @@ compileOptimized = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeG
 compileFast :: Program -> Either LinkError Artifact
 compileFast = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeGC,FoldIntegers,
                            FastForward,VectorizeScans,TailLoops,InlineSmall,FuseLocals,FoldIntegers]
+
+-- | Apply the throughput preset, remove unreachable definitions and
+-- omit debug names. Only live symbols appear in the final index map.
+compileRelease :: Program -> Either LinkError Artifact
+compileRelease p = do
+  fast <- compileFast p
+  let (m,indices) = compact (validated fast)
+      symbols = M.mapMaybe (\i -> M.lookup i indices) (functionIndices fast)
+  out <- either (Left . ValidationFailed) Right (validate m)
+  pure (Artifact out (encode out) (renderWat out) symbols)
 
 compileWith :: [Pass] -> Program -> Either LinkError Artifact
 compileWith passes program = do

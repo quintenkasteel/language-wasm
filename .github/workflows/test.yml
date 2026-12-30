@@ -81,3 +81,12 @@ jobs:
           WASM_BROWSERS=1 node optimizations/check.mjs
           node benchmark/combined.mjs
           node benchmark/speed.mjs
+      - name: Compare native and release modules with JavaScript
+        run: |
+          mkdir -p benchmark/compare/out
+          for variant in native release; do
+            stack --system-ghc --no-install-ghc run wasm-compare -- "$variant" "benchmark/compare/out/$variant.wasm"
+            wasm-tools validate --features=-all,wasm3 "benchmark/compare/out/$variant.wasm"
+          done
+          cd benchmark/compare
+          RUNS=1 node suite.mjs js native release

@@ -94,6 +94,40 @@ main = hspec $ do
       let body = [C.Scope "outer" Nothing [C.Get "x",C.Choose Nothing [C.Jump "outer"] []], C.Get "x"]
       out <- either (fail . show) pure (C.compile (program [fn "main" body]))
       C.wat out `shouldSatisfy` T.isInfixOf "br 1"
+  describe "release reachability" $ do
+    let proc name = C.Procedure name [] Nothing []
+        link r fs = C.Program r [("host",Import "env" "host" (Signature [] Nothing))]
+                      fs [("entry","entry")] []
+        release p = either (fail . show) pure (C.compileRelease p)
+    it "remaps exports, start, table entries and references after removing a dead cycle" $ do
+      let r = emptyResources{recTypes=[FuncType (Signature [] Nothing)],start=Just (FuncIdx 3),table=Just (Limits 1 Nothing),
+                             elements=[(0,[FuncIdx 4])]}
+          fs = [proc "dead" [C.Invoke "lost"],proc "lost" [C.Invoke "dead"],
+                proc "boot" [],proc "slot" [],proc "target" [],
+                proc "entry" [C.Scope "scope" Nothing [C.FunctionRef "target",C.Emit Drop]]]
+      a <- release (link r fs)
+      C.functionIndices a `shouldBe` Map.fromList (zip ["host","boot","slot","target","entry"] (map FuncIdx [0..]))
+      let ModuleWith res _ defs es = toModule (C.validated a)
+      start res `shouldBe` Just (FuncIdx 1)
+      elements res `shouldBe` [(0,[FuncIdx 2])]
+      declaredFunctions res `shouldBe` [FuncIdx 3]
+      es `shouldBe` [Export "entry" (FuncIdx 4)]
+      last defs `shouldBe` Function (Signature [] Nothing) [] [Block Nothing [RefFunc (FuncIdx 3),Drop]]
+      decode (C.wasm a) `shouldBe` Right (toModule (C.validated a))
+    it "keeps nested calls and non-self tail calls while retaining unused imports" $ do
+      let fs = [proc "dead" [],proc "leaf" [C.Emit Unreachable],
+                proc "middle" [C.TailInvoke "leaf"],
+                proc "entry" [C.Emit (I32Const 1), C.Choose Nothing [C.Invoke "middle"] []]]
+      a <- release (link emptyResources fs)
+      let Module _ defs _ = toModule (C.validated a)
+      C.functionIndices a `shouldBe` Map.fromList (zip ["host","leaf","middle","entry"] (map FuncIdx [0..]))
+      map (\(Function _ _ ops) -> ops) defs `shouldBe`
+        [[Unreachable],[ReturnCall (FuncIdx 1)],[I32Const 1,If Nothing [Call (FuncIdx 2)] []]]
+    it "drops an inlined helper and omits the debug section" $ do
+      let p = link emptyResources [proc "unused" [],proc "entry" [C.Invoke "helper"],proc "helper" []]
+      a <- release p
+      C.functionIndices a `shouldBe` Map.fromList [("host",FuncIdx 0),("entry",FuncIdx 1)]
+      C.wasm a `shouldBe` encode (C.validated a)
   describe "fast-forwarding pure iterations" $ do
     let program body = C.Program emptyResources
           [("log", Import "host" "log" (Signature [I32] Nothing))]

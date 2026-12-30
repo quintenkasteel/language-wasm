@@ -1,0 +1,28 @@
+'use strict'
+const data = new Int32Array(262144)
+function mix(x) { return Math.imul(x,31)^19 }
+function run(x,count) {
+  for (let i=0;i<count;i++) x=mix(x)
+  return x
+}
+function report(x,count) {
+  for (let i=0;i<count;i++) {
+    x=mix(x)
+    observe(x)
+  }
+  return x
+}
+function fold(seed,count,ptr) {
+  if (count<=0) return seed
+  const offset = ptr>>>2
+  return packed(offset===0 && count===data.length ? data : data.subarray(offset,offset+count),seed)
+}
+function packed(xs,seed) {
+  for (let i=0;i<xs.length;i++) {
+    const y = (Math.imul(xs[i],3)+7)|0
+    const z = y & 65535
+    seed = (seed+(z & ~(y>>31) & ((z-50000)>>31)))|0
+  }
+  return seed
+}
+return {mix,run,report,fold,data}

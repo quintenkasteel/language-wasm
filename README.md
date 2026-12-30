@@ -255,7 +255,20 @@ Measure again on production workloads before enabling it by default.
 See the [training and compilation example](optimizations/Main.hs) and
 [comparisons](benchmark/README.md#combined-optimizations).
 
+### Release output
+
+`Compiler.compileRelease` starts with `compileFast`, removes unreachable
+function definitions, remaps their indices and omits the binary debug
+name section. It keeps imports, exported functions, start, table elements
+and live function references. Use the resulting artifact's
+`functionIndices` for lookups. Removed private symbols have no index.
+Choose `compileFast` when you need debug names and stable function indices.
+
 ## Benchmarks
+
+See the [cross-compiler results](benchmark/compare/README.md) and
+[Canopy integration plan](benchmark/compare/PLAN.md) for a comparison
+with JS, Rust, AssemblyScript, MoonBit and Binaryen.
 
 Run `stack run canopy-example > canopy.wat`, `stack run wasm-benchmark`
 and `node benchmark/run.cjs` with the Playwright browsers installed.
