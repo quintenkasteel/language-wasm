@@ -5,6 +5,7 @@ import qualified Data.ByteString as B
 import Data.Either (isLeft)
 import Control.Monad (when)
 import qualified Language.WebAssembly.Core as Core
+import qualified Language.WebAssembly.Core.AST as W
 import qualified Language.WebAssembly.JavaScript as JS
 import qualified Language.WebAssembly.Compiler as C
 import qualified Data.Text as T
@@ -44,6 +45,19 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "multi-value control" $ do
+    let pair = FunctionType [] [I32,I64]
+        pairModule ops = Module [] [Function pair [] ops] []
+    it "checks the result order at the implicit return label" $
+      validate (pairModule [I64Const 0,I32Const 1,Br (LabelIdx 0)]) `shouldSatisfy` isLeft
+    it "branches with two results through an indexed block" $ do
+      let m = pairModule [BlockSig pair [I32Const 7,I64Const 9,Br (LabelIdx 0)]]
+      v <- checked m
+      parseWat (renderWat v) `shouldBe` Right m
+      decode (encode v) `shouldBe` Right m
+    it "rejects a loop branch missing its parameter" $
+      validate (pairModule [I32Const 1, LoopSig (FunctionType [I32] [I32,I64]) [Drop,Br (LabelIdx 0)]])
+        `shouldSatisfy` isLeft
   describe "structured WAT" $ do
     it "keeps quoted identifiers attached to their dollar sign" $
       (S.parseTree "(module (func $\"a\\u{20}b\"))" >>= \tree ->
@@ -94,8 +108,29 @@ main = hspec $ do
           i = LocalIdx 0
       fmap toModule (validate (m [Nop,I32Const 42,LocalSet i,LocalGet i,Return,Nop]) >>= optimize)
         `shouldBe` Right (m [I32Const 42,LocalTee i,Return])
-  reference <- runIO (lookupEnv "WASM_TOOLS")
-  when (reference == Just "1") $ describe "Core 3.0" $ do
+  describe "Core 3.0" $ do
+    it "builds and edits indexed modules without parsing source" $ do
+      let ast = W.emptyModule
+            { W.groups = [[W.Sub True [] (W.Function [] [W.I64])]]
+            , W.imports = [("env","mem",W.MemoryType (W.Limits False 1 Nothing))]
+            , W.memories = [W.Limits True 1 Nothing]
+            , W.functions = [0]
+            , W.bodies = [W.Body [] [W.Indexed W.MemorySize 1]]
+            , W.exports = [("size",W.Functions,0)]
+            }
+      v <- either (fail . show) pure (Core.fromAST ast)
+      Core.fromBinary (Core.coreBytes v) `shouldBe` Right v
+      JS.coreManifest v `shouldSatisfy` either (const False) (T.isInfixOf "resources")
+      Core.fromAST ast{W.bodies=[W.Body [] [W.Indexed W.MemorySize 0]]} `shouldSatisfy` isLeft
+    it "rejects invalid GC and bulk operands before encoding" $ do
+      let bad op = Core.fromAST W.emptyModule
+            { W.groups=[[W.Sub True [] (W.Function [] [])]]
+            , W.functions=[0],W.bodies=[W.Body [] [W.Unreachable,op]] }
+      mapM_ (\op -> bad op `shouldSatisfy` isLeft)
+        [W.Managed W.ArrayNew [0],W.Bulk W.DataDrop [0],W.Indexed W.Throw 0,W.Bulk W.MemoryCopy []]
+    it "rejects adjacent WAT strings and overflowing floats" $ do
+      Core.fromWat "(data\"x\")" `shouldSatisfy` isLeft
+      Core.fromWat "(func (f32.const 1e39) drop)" `shouldSatisfy` isLeft
     it "preserves multivalue, memory64, multi-memory and exception sections" $ do
       let wat = "(module (memory i64 1) (memory 2) (tag (param i32)) (func (result i32 i64) i32.const 0 i64.const 1))"
       m <- Core.assemble Core.Wasm3 wat >>= either (fail . show) pure
@@ -260,15 +295,28 @@ main = hspec $ do
     it "allows internal GC and exported scalars" $ do
       v <- gcExample
       JS.manifest v `shouldSatisfy` either (const False) (T.isInfixOf "apply")
+  when (run == Just "1") $ it "checks an imported JS memory through the Core AST" $ do
+    let ast = W.emptyModule
+          { W.groups = [[W.Sub True [] (W.Function [] [W.I32])]]
+          , W.imports = [("host","memory",W.MemoryType (W.Limits False 1 (Just 3)))]
+          , W.functions = [0]
+          , W.bodies = [W.Body [] [W.Indexed W.MemorySize 0]]
+          , W.exports = [("size",W.Functions,0)]
+          }
+    core <- either (fail . show) pure (Core.fromAST ast)
+    abi <- either (fail . show) pure (JS.coreManifest core)
+    callProcess "node" ["test/resource.mjs",show (B.unpack (Core.coreBytes core)),T.unpack abi]
   when (run == Just "1") $ it "checks both directions of the JavaScript FFI in Node" $ do
     m <- B.readFile "test/golden/ffi.wat" >>= either (fail . show) checked . parseWatBytes
     decode (encode m) `shouldBe` Right (toModule m)
     parseWat (renderWat m) `shouldBe` Right (toModule m)
-    abi <- either (fail . show) pure (JS.manifest m)
-    callProcess "node" ["test/ffi.mjs",show (B.unpack (encode m)),T.unpack abi]
+    core <- either (fail . show) pure (Core.fromBinary (encode m))
+    abi <- either (fail . show) pure (JS.coreManifest core)
+    JS.manifest m `shouldBe` Right abi
+    callProcess "node" ["test/ffi.mjs",show (B.unpack (Core.coreBytes core)),T.unpack abi]
     browsers <- lookupEnv "WASM_BROWSERS"
     when (browsers == Just "1") $
-      callProcess "node" ["test/browser.cjs",show (B.unpack (encode m)),T.unpack abi]
+      callProcess "node" ["test/browser.cjs",show (B.unpack (Core.coreBytes core)),T.unpack abi]
   case run of
     Just "1" -> it "executes both encodings in Node and compares with WABT" integration
     _ -> pure ()

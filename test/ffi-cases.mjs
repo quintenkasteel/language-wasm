@@ -4,6 +4,7 @@ export async function exercise(assert, bytes, abi) {
   const module = await WebAssembly.compile(bytes)
   const hosts = {
     bias: 1,
+    pair(n) { return [n, BigInt(n) + 1n] },
     callback(n) { return api.double(n) + this.bias },
     transform(n) { return n - 1n },
     identity(value) { return value },
@@ -13,6 +14,11 @@ export async function exercise(assert, bytes, abi) {
   const { api, instance } = await connect(bytes, abi, { host: hosts })
   const { memory } = instance.exports
   assert.equal(api.callJS(20), 41)
+  const [small, wide] = api.pair(41)
+  assert.equal(small, 41)
+  assert.equal(wide, 42n)
+  const invalidPair = (await connect(module, abi, { host: { ...hosts, pair: n => [n] } })).api
+  assert.throws(() => invalidPair.pair(0), /result count mismatch/)
   assert.equal(api.double(2147483647), -2)
   assert.equal(api.wide(9007199254740995n), 9007199254740994n)
   assert.equal(api.wide(9223372036854775807n), 9223372036854775806n)
@@ -31,6 +37,7 @@ export async function exercise(assert, bytes, abi) {
   const text = '\ufeffCanopy\0 — 日本語 🌱'
   const len = writeUtf8(memory, 32, text, 100)
   assert.equal(len, new TextEncoder().encode(text).length)
+  assert.equal(readUtf8(memory, ...api.slice(32, len)), text)
   assert.equal(api.string(32, len), undefined)
   assert.equal(received, text)
   const old = memory.buffer

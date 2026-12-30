@@ -8,4 +8,7 @@ mkdir "$tmp/core"
 tar xzf "$tmp/spec.tgz" -C "$tmp/core" --strip-components=3 --wildcards '*/test/core/*.wast'
 python3 scripts/spec.py "$tmp/core" "$tmp/modules" > "$tmp/manifest"
 stack --system-ghc run wasm-conformance -- "$tmp/manifest" "$tmp/rebuilt"
+# Only read Haskell-generated outputs. Never substitute reference output.
+find "$tmp/rebuilt" -type f \( -name '*.wasm' -o -name '*.wat' \) -print0 |
+  xargs -0 -P 2 -n 1 wasm-tools validate --features=-all,wasm3
 python3 scripts/runtime.py "$tmp/modules" "$tmp/rebuilt"

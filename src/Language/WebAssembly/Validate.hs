@@ -76,11 +76,11 @@ validate m@(ModuleWith res imports functions exports) = do
         ExportGlobal n (GlobalIdx i) -> verify n (fromIntegral i < length (globals res)) (InvalidResource "missing global")
       when (Set.member name names) (Left (DuplicateExport name))
       pure (Set.insert name names)
-    checkFunction (index, Function (Signature params result) locals body) = do
+    checkFunction (index, Function (FunctionType params result) locals body) = do
       let fid = FuncIdx (fromIntegral index)
           types = Seq.fromList (params ++ locals)
-          expected = maybe [] pure result
-          check = frame res declared types signatures result [result]
+          expected = reverse result
+          check = frame res declared types signatures expected [expected] []
       case check body of
         Left (pc, problem) -> Left (At fid pc problem)
         Right (Stack dead actual) ->
@@ -91,7 +91,7 @@ validate m@(ModuleWith res imports functions exports) = do
 data Stack = Stack Bool [Maybe ValueType]
 
 sigValues :: Signature -> [ValueType]
-sigValues (Signature ps r) = ps ++ toList r
+sigValues (FunctionType ps rs) = ps ++ rs
 
 compositeValues :: Composite -> [ValueType]
 compositeValues (FuncType s) = sigValues s
@@ -130,27 +130,32 @@ pop s t = do
     Just y | not (compatible t y) -> Left (Mismatch t y)
     _ -> Right rest
 
-frame :: Resources -> Set.Set FuncIdx -> Seq.Seq ValueType -> Seq.Seq Signature -> Maybe ValueType -> [Maybe ValueType]
+frame :: Resources -> Set.Set FuncIdx -> Seq.Seq ValueType -> Seq.Seq Signature -> [ValueType] -> [[ValueType]] -> [ValueType]
       -> [Instruction] -> Either (Int,Problem) Stack
-frame res declared locals functions result labels body = foldM step (Stack False []) (zip [0..] body)
+frame res declared locals functions result labels initial body = foldM step (Stack False (map Just (reverse initial))) (zip [0..] body)
   where
     step s (pc,op) = either (Left . (,) pc) Right (effect s op)
     dead = Stack True []
     give t = maybe id (push . Just) t
-    takeResult s = maybe (Right s) (pop s)
+    takeResult = foldM pop
+    giveMany ts s = foldr (push . Just) s ts
     local i@(LocalIdx n) = maybe (Left (UnknownLocal i)) Right (Seq.lookup (fromIntegral n) locals)
     label i@(LabelIdx n) = case drop (fromIntegral n) labels of
       t:_ -> Right t
       [] -> Left (UnknownLabel i)
-    arm target t _ | not (all (validType res) (toList t ++ toList target)) = Left (InvalidGC "block type")
-    arm target t ops = case frame res declared locals functions result (target:labels) ops of
-      Left (pc,e) -> Left (Inside pc e)
-      Right (Stack d xs) -> unless (matches d (maybe [] pure t) xs) (Left WrongBlockResult)
+    control s (FunctionType ps rs) isLoop bodies = do
+      unless (all (validType res) (ps ++ rs)) (Left (InvalidGC "block type"))
+      rest <- foldM pop s (reverse ps)
+      let target = reverse (if isLoop then ps else rs)
+      forM_ bodies $ \ops -> case frame res declared locals functions result (target:labels) ps ops of
+        Left (pc,e) -> Left (Inside pc e)
+        Right (Stack d xs) -> unless (matches d (reverse rs) xs) (Left WrongBlockResult)
+      pure (giveMany (reverse rs) rest)
     call s i@(FuncIdx n) tailCall = do
-      Signature args r <- maybe (Left (UnknownFunction i)) Right (Seq.lookup (fromIntegral n) functions)
+      FunctionType args r <- maybe (Left (UnknownFunction i)) Right (Seq.lookup (fromIntegral n) functions)
       rest <- foldM pop s (reverse args)
-      when (tailCall && r /= result) (Left InvalidTailCall)
-      pure (if tailCall then dead else give r rest)
+      when (tailCall && reverse r /= result) (Left InvalidTailCall)
+      pure (if tailCall then dead else giveMany (reverse r) rest)
     global i@(GlobalIdx n) = case drop (fromIntegral n) (globals res) of
       g:_ -> Right g
       [] -> Left (InvalidGlobal i)
@@ -176,10 +181,10 @@ frame res declared locals functions result labels body = foldM step (Stack False
     refCall s i tailCall = do
       c <- getType i
       case c of
-        FuncType (Signature ps r) -> do
+        FuncType (FunctionType ps r) -> do
           rest <- foldM pop s (Ref Nullable i : reverse ps)
-          when (tailCall && r /= result) (Left InvalidTailCall)
-          pure (if tailCall then dead else give r rest)
+          when (tailCall && reverse r /= result) (Left InvalidTailCall)
+          pure (if tailCall then dead else giveMany (reverse r) rest)
         _ -> invalid "expected function type"
     effect s op = case op of
       Simd name arg bytes -> do
@@ -262,10 +267,10 @@ frame res declared locals functions result labels body = foldM step (Stack False
       MemoryGrow -> mem s [I32] (Just I32)
       MemoryFill -> mem s [I32,I32,I32] Nothing
       MemoryCopy -> mem s [I32,I32,I32] Nothing
-      CallIndirect sig@(Signature args r) -> do
+      CallIndirect sig@(FunctionType args r) -> do
         unless (all (validType res) (sigValues sig)) (invalid "indirect signature")
         when (isNothing (table res)) (Left MissingTable)
-        give r <$> foldM pop s (I32 : reverse args)
+        giveMany (reverse r) <$> foldM pop s (I32 : reverse args)
       I32Const _ -> pure (give (Just I32) s)
       I64Const _ -> pure (give (Just I64) s)
       F32Const _ -> pure (give (Just F32) s)
@@ -288,18 +293,16 @@ frame res declared locals functions result labels body = foldM step (Stack False
       Return -> takeResult s result >> pure dead
       Nop -> pure s
       Unreachable -> pure dead
-      Block t ops -> arm t t ops >> pure (give t s)
-      Loop t ops -> arm Nothing t ops >> pure (give t s)
-      If t yes no -> do
+      BlockSig t ops -> control s t False [ops]
+      LoopSig t ops -> control s t True [ops]
+      IfSig t yes no -> do
         rest <- pop s I32
-        arm t t yes
-        arm t t no
-        pure (give t rest)
+        control rest t False [yes,no]
       Br i -> label i >>= takeResult s >> pure dead
       BrIf i -> do
         rest <- pop s I32
         t <- label i
-        give t <$> takeResult rest t
+        giveMany t <$> takeResult rest t
       BrTable targets fallback -> do
         t <- label fallback
         forM_ targets $ \i -> do

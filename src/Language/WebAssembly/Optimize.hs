@@ -19,9 +19,9 @@ rewrite :: ([Instruction] -> [Instruction]) -> [Instruction] -> [Instruction]
 rewrite f = go
   where
     go = f . map nested
-    nested (Block t xs) = Block t (go xs)
-    nested (Loop t xs) = Loop t (go xs)
-    nested (If t xs ys) = If t (go xs) (go ys)
+    nested (BlockSig t xs) = BlockSig t (go xs)
+    nested (LoopSig t xs) = LoopSig t (go xs)
+    nested (IfSig t xs ys) = IfSig t (go xs) (go ys)
     nested op = op
 
 optimize :: ValidatedModule -> Either ValidationError ValidatedModule

@@ -7,3 +7,6 @@ add.wasm
 canopy.wasm
 node_modules/
 __pycache__/
+benchmark/kernels.wasm
+benchmark/abi.json
+benchmark/variants.bin

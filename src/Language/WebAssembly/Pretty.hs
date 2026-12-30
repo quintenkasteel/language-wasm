@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Language.WebAssembly.Pretty (renderWat) where
+module Language.WebAssembly.Pretty (renderWat, floating) where
 
 import qualified Data.ByteString as B
 import Data.Text (Text)
@@ -46,7 +46,7 @@ composite c = "(type (" <> desc <> "))"
     field (Field t True) = "(mut " <> valueName t <> ")"
 
 signature :: Signature -> Text
-signature (Signature ps r) = types "param" ps <> types "result" (maybe [] pure r)
+signature (FunctionType ps rs) = types "param" ps <> types "result" rs
 
 -- | Print flat WAT with numeric indices, independent of debug names.
 renderWat :: ValidatedModule -> Text
@@ -127,9 +127,9 @@ instruction op = case op of
   Return -> "return"
   ReturnCall (FuncIdx i) -> "return_call " <> number i
   Select -> "select"
-  Block t xs -> "block" <> result t <> nested xs <> "\n    end"
-  Loop t xs -> "loop" <> result t <> nested xs <> "\n    end"
-  If t xs ys -> "if" <> result t <> nested xs
+  BlockSig t xs -> "block" <> result t <> nested xs <> "\n    end"
+  LoopSig t xs -> "loop" <> result t <> nested xs <> "\n    end"
+  IfSig t xs ys -> "if" <> result t <> nested xs
     <> (if null ys then "" else "\n    else" <> nested ys) <> "\n    end"
   Br i -> "br " <> label i
   BrIf i -> "br_if " <> label i
@@ -140,7 +140,7 @@ instruction op = case op of
   where
     tid (TypeIdx i) = number i
     label (LabelIdx n) = number n
-    result = types "result" . maybe [] pure
+    result = signature
     nested = foldMap (("\n      " <>) . T.replace "\n" "\n  " . instruction)
 
 floating :: (RealFloat a, Show a) => a -> Integer -> Integer -> Text

@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Language.WebAssembly.Parser (parseWat, parseWatBytes, parseWatString, WatError (..), Node (..), parseTree) where
+module Language.WebAssembly.Parser (parseWat, parseWatBytes, parseWatString, WatError (..), Node (..), parseTree, floatBits, parseModuleSyntax) where
 
 import Control.Monad (unless, when)
 import Data.Bits (shiftL)
@@ -31,7 +31,15 @@ parseWat :: Text -> Either WatError Module
 parseWat = parseWatString . T.unpack
 
 parseWatString :: String -> Either WatError Module
-parseWatString input = parseSyntax input >>= either (Left . ResolveError) Right . resolve
+parseWatString input = parseModuleSyntax input >>= either (Left . ResolveError) Right . resolve
+
+parseModuleSyntax :: String -> Either WatError Node
+parseModuleSyntax input
+  | length input > 4194304 = Left (SyntaxError "input exceeds 4M characters")
+  | otherwise = case parse (spacesAndComments *> many (node 0) <* eof) "module.wat" input of
+      Left err -> Left (SyntaxError (show err))
+      Right [m@(L (A "module":_))] -> Right m
+      Right fields -> Right (L (A "module":fields))
 
 parseTree :: Text -> Either WatError Node
 parseTree = parseSyntax . T.unpack
@@ -44,9 +52,16 @@ parseSyntax input
       Right tree -> Right tree
 
 spacesAndComments :: Parser ()
-spacesAndComments = skipMany (skipMany1 space <|> line <|> block)
+spacesAndComments = skipMany (skipMany1 (oneOf " \t\n\r") <|> line <|> block <|> annotation)
   where
-    line = try (string ";;") >> skipMany (noneOf "\n")
+    annotation = do
+      _ <- try (string "(@" <* notFollowedBy (try (string "custom" <* oneOf " \t\n\r")))
+      _ <- many1 (satisfy (\c -> c>='!' && c<='~' && c `notElem` ("();\"" :: String)))
+      spacesAndComments
+      _ <- many (node 1)
+      _ <- char ')'
+      pure ()
+    line = try (string ";;") >> skipMany (noneOf "\n\r")
     block = try (string "(;") >> manyTill (block <|> (anyChar >> pure ())) (try (string ";)")) >> pure ()
 
 node :: Int -> Parser Node
@@ -55,7 +70,7 @@ node depth
   | otherwise = (list <|> try (char '$' *> (QuotedId <$> literal)) <|> (Q <$> literal) <|> atom) <* spacesAndComments
   where
     list = L <$> between (char '(' *> spacesAndComments) (char ')') (many (node (depth+1)))
-    atom = A <$> many1 (noneOf "()\"; \t\r\n")
+    atom = A <$> many1 (satisfy (\c -> c >= '!' && c <= '~' && c `notElem` ("();\"" :: String))) <* notFollowedBy (char '"')
     literal = B.concat <$> between (char '"') (char '"') (many byte)
     byte = (char '\\' *> escaped) <|> (UTF8.encodeUtf8 . T.singleton <$> noneOf "\\\"\r\n")
     escaped = (B.singleton . fromIntegral . fromEnum <$> choice
@@ -120,12 +135,13 @@ declarations tag ns = concat <$> mapM decl [xs | L (A k:xs) <- ns,k == tag]
 
 signature :: [Node] -> Result Signature
 signature ns = do
+  when (any (field ["param"]) (dropWhile (not . field ["result"]) ns) ||
+        any (field ["param","result"]) (dropWhile (not . field ["local"]) ns))
+    (Left "declarations out of order")
   ps <- declarations "param" ns
   rs <- declarations "result" ns
-  case rs of
-    [] -> pure (Signature (map snd ps) Nothing)
-    [(Nothing,t)] -> pure (Signature (map snd ps) (Just t))
-    _ -> Left "expected zero or one result"
+  unless (all ((== Nothing) . fst) rs) (Left "named result")
+  pure (FunctionType (map snd ps) (map snd rs))
 
 resolve :: Node -> Result Module
 resolve (L (A "module":nodes)) = do
@@ -136,7 +152,7 @@ resolve (L (A "module":nodes)) = do
       find tag = [xs | L (A k:xs) <- fields, k == tag]
   unless (all (field ["rec","import","func","table","memory","global","export","start","elem","data"]) fields)
     (Left "unsupported module field")
-  when (any (field ["import"]) (dropWhile (not . field ["func"]) fields)) (Left "import after function")
+  when (any (field ["import"]) (dropWhile (not . field ["func","memory","global","table"]) fields)) (Left "import after function")
   env <- bindings named
   explicit <- case find "rec" of
     [] -> Right []
@@ -223,7 +239,7 @@ function :: [Composite] -> Names -> (Word32,[Node]) -> Result (Function,[Export]
 function explicit env (i,ns) = do
   let (_,xs) = identifier ns
       (ds,ops) = span (field ["export","type","param","result","local"]) xs
-  sig@(Signature params _) <- signatureUse explicit ds
+  sig@(FunctionType params _) <- signatureUse explicit ds
   ps <- declarations "param" ds
   ls <- declarations "local" ds
   locals <- bindings (map fst ps ++ replicate (length params - length ps) Nothing ++ map fst ls)
@@ -247,9 +263,12 @@ floatBits width raw
       Just n | n > 0 && n < shiftL 1 mantissa -> pure (sign + infinity + n)
       _ -> Left "bad NaN payload"
   | otherwise = maybe (Left "bad float") Right $
-      if width == 32 then toInteger . castFloatToWord32 <$> readMaybe raw
-                     else toInteger . castDoubleToWord64 <$> readMaybe raw
+      if width == 32 then toInteger . castFloatToWord32 <$> finite raw
+                     else toInteger . castDoubleToWord64 <$> finite raw
   where
+    finite str = do
+      x <- readMaybe str
+      if isInfinite x || isNaN x then Nothing else Just x
     (sign,s) = case raw of
       '-':xs -> (shiftL 1 (width-1),xs)
       _ -> (0,raw)
@@ -270,8 +289,8 @@ instructions funcs locals input = do
           A k:_ | k == "end" || k == "else" -> pure ([],xs)
           A k:ns | k `elem` ["block","loop","if"] -> do
             let (key,after) = identifier ns
-                (rs,body) = span (field ["result"]) after
-            Signature _ t <- signature rs
+                (rs,body) = span (field ["param","result"]) after
+            t <- anonymous rs
             (ops,rest) <- go (key:labels) body
             (alt,end) <- case rest of
               A "else":ys | k == "if" -> go (key:labels) ys
@@ -279,17 +298,18 @@ instructions funcs locals input = do
             case end of
               A "end":ys -> do
                 let op = case k of
-                      "block" -> Block t ops
-                      "loop" -> Loop t ops
-                      _ -> If t ops alt
+                      "block" -> BlockSig t ops
+                      "loop" -> LoopSig t ops
+                      _ -> IfSig t ops alt
                 prepend [op] <$> go labels ys
               _ -> Left ("missing end for " ++ k)
           L (A k:args):ns | k == "block" || k == "loop" ->
             go labels (A k:args ++ [A "end"] ++ ns)
           L (A "if":args):ns -> do
             let (key,after) = identifier args
-                (rs,body) = span (field ["result"]) after
+                (rs,body) = span (field ["param","result"]) after
                 (cond,arms) = break (field ["then"]) body
+            unless (all (\x -> case x of L _ -> True; _ -> False) cond) (Left "expected folded condition")
             branches <- case arms of
               [L (_:yes)] -> pure yes
               [L (_:yes),L (A "else":no)] -> pure (yes ++ [A "else"] ++ no)
@@ -304,6 +324,10 @@ instructions funcs locals input = do
             (op,rest) <- one labels k args
             prepend [op] <$> go labels rest
           _ -> Left "expected instruction"
+    anonymous ds = do
+      ps <- declarations "param" ds
+      unless (all ((==Nothing) . fst) ps) (Left "named parameter in instruction")
+      signature ds
     prepend prefix (ops,rest) = (prefix ++ ops,rest)
     one labels k ns = case (k,ns) of
       ("struct.get",A i:A j:rest) -> do
@@ -314,7 +338,7 @@ instructions funcs locals input = do
         pure (op,rest)
       ("call_indirect",_) -> do
         let (ds,rest) = span (field ["param","result"]) ns
-        s <- signature ds
+        s <- anonymous ds
         pure (CallIndirect s,rest)
       ("br_table",_) -> do
         let (targets,rest) = span isIndex ns

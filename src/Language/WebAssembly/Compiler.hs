@@ -90,9 +90,9 @@ compileWith passes program = do
   exports <- traverse public (publicFunctions program)
   let res = resources program
       refs (RefFunc i) = [i]
-      refs (Block _ ops) = concatMap refs ops
-      refs (Loop _ ops) = concatMap refs ops
-      refs (If _ yes no) = concatMap refs (yes ++ no)
+      refs (BlockSig _ ops) = concatMap refs ops
+      refs (LoopSig _ ops) = concatMap refs ops
+      refs (IfSig _ yes no) = concatMap refs (yes ++ no)
       refs _ = []
       used = S.fromList (concat [concatMap refs ops | Function _ _ ops <- fs])
       known = S.fromList (declaredFunctions res ++ [i | Export _ i <- exports] ++ concatMap snd (elements res))

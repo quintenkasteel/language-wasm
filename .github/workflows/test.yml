@@ -44,7 +44,6 @@ jobs:
       - name: Run unit, property, golden and execution tests
         env:
           WASM_INTEGRATION: '1'
-          WASM_TOOLS: '1'
           WASM_BROWSERS: '1'
         run: stack --system-ghc --no-install-ghc test --ghc-options=-Werror
       - name: Check example output
@@ -61,3 +60,7 @@ jobs:
           wasm-tools parse canopy.wat -o rebuilt.wasm
           wasm-tools validate --features=-all,wasm3 rebuilt.wasm
           node canopy/run.mjs
+      - name: Check JS and Wasm benchmark outputs
+        run: |
+          stack --system-ghc --no-install-ghc run wasm-benchmark
+          NODE_ONLY=1 node benchmark/run.cjs

@@ -1,4 +1,5 @@
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE ViewPatterns #-}
 module Language.WebAssembly.AST where
 
 import Data.ByteString (ByteString)
@@ -12,7 +13,18 @@ newtype FuncIdx = FuncIdx Word32 deriving (Eq, Ord, Show)
 newtype TypeIdx = TypeIdx Word32 deriving (Eq, Ord, Show)
 data Nullability = Nullable | NonNull deriving (Eq, Ord, Show)
 data ValueType = I32 | I64 | F32 | F64 | V128 | ExternRef | FuncRef | Ref Nullability TypeIdx deriving (Eq, Ord, Show)
-data Signature = Signature [ValueType] (Maybe ValueType) deriving (Eq, Ord, Show)
+data Signature = FunctionType [ValueType] [ValueType] deriving (Eq, Ord, Show)
+
+-- | Convenience syntax for zero or one result. Match on FunctionType when
+-- consuming arbitrary signatures.
+pattern Signature :: [ValueType] -> Maybe ValueType -> Signature
+pattern Signature ps r <- FunctionType ps (singleResult -> Just r) where
+  Signature ps r = FunctionType ps (maybe [] pure r)
+
+singleResult :: [a] -> Maybe (Maybe a)
+singleResult [] = Just Nothing
+singleResult [x] = Just (Just x)
+singleResult _ = Nothing
 data Import = Import Text Text Signature deriving (Eq, Ord, Show)
 newtype GlobalIdx = GlobalIdx Word32 deriving (Eq, Ord, Show)
 data Export = Export Text FuncIdx | ExportMemory Text | ExportTable Text
@@ -72,9 +84,9 @@ data Instruction
   | StructGet TypeIdx Word32 | StructSet TypeIdx Word32
   | ArrayNew TypeIdx | ArrayNewDefault TypeIdx | ArrayGet TypeIdx | ArraySet TypeIdx | ArrayLen
   | Simd Text (Maybe MemArg) [Word8]
-  | Block (Maybe ValueType) [Instruction]
-  | Loop (Maybe ValueType) [Instruction]
-  | If (Maybe ValueType) [Instruction] [Instruction]
+  | BlockSig Signature [Instruction]
+  | LoopSig Signature [Instruction]
+  | IfSig Signature [Instruction] [Instruction]
   | Br LabelIdx | BrIf LabelIdx | BrTable [LabelIdx] LabelIdx
   | I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU
   | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS
@@ -105,3 +117,12 @@ data Instruction
   deriving (Eq, Ord, Show)
 
 newtype LabelIdx = LabelIdx Word32 deriving (Eq, Ord, Show)
+
+pattern Block :: Maybe ValueType -> [Instruction] -> Instruction
+pattern Block t xs = BlockSig (Signature [] t) xs
+
+pattern Loop :: Maybe ValueType -> [Instruction] -> Instruction
+pattern Loop t xs = LoopSig (Signature [] t) xs
+
+pattern If :: Maybe ValueType -> [Instruction] -> [Instruction] -> Instruction
+pattern If t yes no = IfSig (Signature [] t) yes no

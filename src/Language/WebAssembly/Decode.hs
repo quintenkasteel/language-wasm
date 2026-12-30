@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Language.WebAssembly.Decode (decode, DecodeError (..)) where
+module Language.WebAssembly.Decode (decode, DecodeError (..), leb, vec, count, name, expect) where
 
 import Control.Monad (forM_, replicateM, unless, when)
 import Data.Binary.Get hiding (label)
@@ -104,8 +104,7 @@ sig :: Get Signature
 sig = do
   expect 0x60
   ps <- vec val
-  n <- count 1
-  Signature ps <$> if n == 0 then pure Nothing else Just <$> val
+  FunctionType ps <$> vec val
 
 sized :: Get a -> Get a
 sized p = count 16777216 >>= flip isolate p
@@ -141,15 +140,14 @@ getModule = do
       types = Seq.fromList (explicit ++ [FuncType s | Right s <- rest])
   when (any (either (const True) (const False)) rest) (fail "multiple recursive groups")
   -- Check even unreferenced signatures before normalising the type table.
-  forM_ (zip [length explicit ..] [s | Right s <- rest]) $ \(i,Signature ps r) ->
-    forM_ (ps ++ maybe [] pure r) $ \t -> case t of
+  forM_ (zip [length explicit ..] [s | Right s <- rest]) $ \(i,FunctionType ps r) ->
+    forM_ (ps ++ r) $ \t -> case t of
       Ref _ (TypeIdx n) | fromIntegral n > i -> fail "forward type outside recursive group"
       _ -> pure ()
-  let signature = do
-        i <- u32
-        case Seq.lookup (fromIntegral i) types of
+  let resolveType i = case Seq.lookup (fromIntegral i) types of
           Just (FuncType s) -> pure s
           _ -> fail "unknown function type"
+      signature = u32 >>= resolveType
   imports <- section 2 (Import <$> name <*> name <*> (expect 0 >> signature))
   signatures <- section 3 signature
   tableLimits <- single =<< section 4 (expect 0x70 >> limits)
@@ -166,7 +164,7 @@ getModule = do
       else Right <$> ((,) <$> offset <*> vec (FuncIdx <$> u32))
   let declared = concat [fs | Left fs <- entries9]
       elems = [pair | Right pair <- entries9]
-  bodies <- section 10 (sized (getBody signature))
+  bodies <- section 10 (sized (getBody resolveType))
   bytes <- section 11 ((,) <$> offset <*> (count 16777216 >>= getByteString))
   let res = Resources explicit mem tableLimits gs entry declared elems bytes
   skipCustom
@@ -209,15 +207,15 @@ getModule = do
         3 -> pure (ExportGlobal n (GlobalIdx i))
         _ -> fail "unsupported export"
 
-getBody :: Get Signature -> Get ([(Int,ValueType)], [Instruction])
-getBody signature = do
+getBody :: (Word32 -> Get Signature) -> Get ([(Int,ValueType)], [Instruction])
+getBody resolveType = do
   groups <- vec ((,) <$> count 1000000 <*> val)
-  ops <- instructions signature 0
+  ops <- instructions resolveType 0
   expect 11
   pure (groups,ops)
 
-instructions :: Get Signature -> Int -> Get [Instruction]
-instructions signature depth
+instructions :: (Word32 -> Get Signature) -> Int -> Get [Instruction]
+instructions resolveType depth
   | depth > 256 = fail "control nesting limit"
   | otherwise = go 0 []
   where
@@ -231,26 +229,32 @@ instructions signature depth
         go (n+1) (op:acc)
     blockType = do
       b <- lookAhead getWord8
-      if b == 0x40 then getWord8 >> pure Nothing else Just <$> val
-    nested = instructions signature (depth+1)
+      case b of
+        0x40 -> getWord8 >> pure (Signature [] Nothing)
+        _ | b >= 0x41 && b <= 0x7f -> Signature [] . Just <$> val
+        _ -> do
+          i <- leb True 33
+          when (i < 0) (fail "negative block type")
+          resolveType (fromInteger i)
+    nested = instructions resolveType (depth+1)
     label = LabelIdx <$> u32
     instruction b = case b of
       0 -> pure Unreachable
       1 -> pure Nop
-      2 -> Block <$> blockType <*> nested <* expect 11
-      3 -> Loop <$> blockType <*> nested <* expect 11
+      2 -> BlockSig <$> blockType <*> nested <* expect 11
+      3 -> LoopSig <$> blockType <*> nested <* expect 11
       4 -> do
         t <- blockType
         yes <- nested
         tag <- getWord8
         no <- if tag == 5 then nested <* expect 11 else pure []
-        pure (If t yes no)
+        pure (IfSig t yes no)
       12 -> Br <$> label
       13 -> BrIf <$> label
       14 -> BrTable <$> vec label <*> label
       15 -> pure Return
       16 -> Call . FuncIdx <$> u32
-      17 -> CallIndirect <$> signature <* expect 0
+      17 -> CallIndirect <$> (u32 >>= resolveType) <* expect 0
       18 -> ReturnCall . FuncIdx <$> u32
       20 -> CallRef . TypeIdx <$> u32
       21 -> ReturnCallRef . TypeIdx <$> u32

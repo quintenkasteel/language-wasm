@@ -60,7 +60,8 @@ def rebuild(folder, output):
         else:
             lo, hi = next((lo, hi) for first, last, lo, hi in spans
                           if first <= cmd["line"] <= last)
-        raw = (output / cmd["filename"]).read_bytes()
+        binary = cmd["filename"] + (".wasm" if cmd["module_type"] == "text" else "")
+        raw = (output / binary).read_bytes()
         encoded = "".join(f"\\{b:02x}" for b in raw)
         name = " $" + cmd["name"] if "name" in cmd else ""
         kind = " definition" if cmd["type"] == "module_definition" else ""

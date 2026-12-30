@@ -48,7 +48,7 @@ async function test(engine, bytes, abi) {
       const button = document.createElement("button")
       document.body.appendChild(button)
       const { api } = await connect(bytes, abi, { host: {
-        callback: n => n + 1, transform: n => n, consume() {},
+        pair: n => [n, BigInt(n)], callback: n => n + 1, transform: n => n, consume() {},
         identity: element => { element.textContent = "Clicked"; return element }
       } })
       button.addEventListener("click", event => api.identity(event.currentTarget))

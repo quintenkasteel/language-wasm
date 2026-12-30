@@ -39,6 +39,12 @@ function wrap(fn, receiver, label, params, results) {
 
 export async function connect(bytes, abi, hosts = {}) {
   const imports = Object.create(null)
+  for (const [module, key] of abi.resources ?? []) {
+    const host = Object.hasOwn(hosts, module) ? hosts[module] : undefined
+    if (host == null || !Object.hasOwn(host, key)) throw new TypeError('Missing resource ' + module + '.' + key)
+    imports[module] ??= Object.create(null)
+    imports[module][key] = host[key]
+  }
   for (const [module, key, params, results] of abi.imports) {
     const host = Object.hasOwn(hosts, module) ? hosts[module] : undefined
     const fn = host != null && Object.hasOwn(host, key) ? host[key] : undefined

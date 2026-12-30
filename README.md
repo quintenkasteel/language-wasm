@@ -1,8 +1,8 @@
 # language-wasm
 
-Build small WebAssembly modules in Haskell, check their operand stacks, and
-emit either a binary or readable WAT. The library uses only base, bytestring,
-text and containers. No external assembler is needed to emit a module.
+Build and edit WebAssembly modules in Haskell, validate them, and
+emit either a binary or readable WAT. The library uses base, binary, bytestring,
+containers, parsec and text. Assembly and validation run entirely in Haskell.
 
 ## Try it
 
@@ -29,39 +29,99 @@ node -e 'const bytes = require("fs").readFileSync("add.wasm"); console.log(new W
 
 Expected output is 42.
 
-## API and scope
+## Indexed Core 3.0 API
 
-- `Language.WebAssembly` re-exports the public API.
-- `Build` provides typed integer expressions and automatically exports named
-  definitions after imports. An expression mixing `Const32` and `Const64` in
-  a single addition fails to type-check. Local indices and their types still
-  need validation against the enclosing function.
-- `AST` gives direct control over imports, functions, locals, calls and exports.
-  Function indices start with imports. Local indices start with parameters.
-- `validate` checks the module and returns the first structured error.
-  Positions are zero-based. `Mismatch expected actual` refers to the current
-  stack operand. Only a validated module can be passed to `encode` or `renderWat`.
-- Supported instructions are i32 and i64 constants, addition, subtraction,
-  multiplication, local.get/set/tee, direct call and drop. Functions have
-  zero or one result. Binary signatures are shared in first-use order.
+Use `Language.WebAssembly.Core.AST` for direct control of type groups, imports,
+indices, initializers, instructions, elements, data, and custom sections.
+`Core.fromAST` validates an editable tree. Only a checked `CoreModule` can
+be serialized. For example, this function reads the size of the second
+memory as an i64.
 
-This is an experimental compiler backend for small, trusted, in-memory
-modules. It assumes section sizes and vector lengths fit in a Wasm u32.
-Validation does not enforce engine-specific resource limits or prevent
-runtime traps. There is no binary decoder, text parser, branching, memory,
-floating point or WasmGC support yet.
+```haskell
+{-# LANGUAGE OverloadedStrings #-}
+import qualified Data.ByteString as B
+import qualified Language.WebAssembly.Core as Core
+import qualified Language.WebAssembly.Core.AST as W
 
-## Tests
-
-`stack test` runs Hspec, two 1,000-case QuickCheck properties and golden checks.
-With Node.js and WABT (wat2wasm and wasm-validate) on PATH, run the full suite.
-
-```sh
-WASM_INTEGRATION=1 stack test --rerun-tests --ghc-options=-Werror
+main :: IO ()
+main = do
+  let ast = W.emptyModule
+        { W.groups = [[W.Sub True [] (W.Function [] [W.I64])]]
+        , W.memories = [W.Limits False 1 Nothing, W.Limits True 2 Nothing]
+        , W.functions = [0]
+        , W.bodies = [W.Body [] [W.Indexed W.MemorySize 1]]
+        , W.exports = [("size", W.Functions, 0)]
+        }
+  checked <- either (fail . show) pure (Core.fromAST ast)
+  B.writeFile "size.wasm" (Core.coreBytes checked)
 ```
 
-The integration test reassembles emitted WAT, compares the complete binary,
-and executes both outputs in Node. It exercises host calls, forward references,
-multi-byte indices and lengths, escaped UTF-8 names, signed integer boundaries
-and overflow. The next increment should cover structured control flow and
-branch validation before adding a decoder or expanding the type system.
+- `Core.fromBinary` and `Core.fromWat` return checked modules.
+  `Core.toAST` exposes the editable syntax and `Core.toWat` prints indexed WAT.
+- `Sub` takes a final flag, supertype indices, and a shape. In `Ref` the
+  Boolean means nullable. In `Limits` it selects 64-bit addressing. A
+  `Body` stores runs of local declarations as (count, type) pairs.
+- Function, memory, table, global and tag indices include imports in their
+  respective spaces. Each recursive group binds its members simultaneously.
+- The Core API handles recursive types, subtyping, GC, typed function
+  references, tail calls, exceptions, multi-value control, multiple tables
+  and memories, 64-bit addresses, bulk operations, SIMD and relaxed SIMD.
+
+## Compiler and JavaScript integration
+
+`Language.WebAssembly` provides a smaller convenience AST with signature
+inference for the type section. `Build` offers typed integer expressions.
+`Compiler` resolves symbolic names, attaches debug information and can
+optimize before emission. Use the indexed Core API for constructs outside
+this convenience layer.
+
+Run `stack run canopy-example > canopy.wat` and `node canopy/run.mjs` to
+exercise a closure with a captured integer, a recursive list, a tail call
+and a host report. This demonstrates lowering directly from Haskell. The
+Canopy source compiler is a separate project.
+
+Generate an ABI using `JavaScript.coreManifest` for an indexed module or
+`JavaScript.manifest` for a convenience module. Pass the parsed JSON to
+`connect(bytes, abi, hosts)` in [bridge.mjs](js/bridge.mjs). The checked API
+supports i32, i64 (BigInt), f32, f64, nullable externref, and multiple
+results. Keep GC references and vectors internal. Use `readUtf8` and
+`writeUtf8` for string slices in exported memory. Synchronous imports must
+return their declared result immediately.
+
+## Verification
+
+Run `stack test` locally. Set `WASM_INTEGRATION=1` for Node and WABT,
+and `WASM_BROWSERS=1` as well for Playwright Firefox and Chromium.
+The [workflow](.github/workflows/test.yml) pins tool versions.
+
+`bash scripts/conformance.sh` uses the pinned
+[WebAssembly specification tests](https://github.com/WebAssembly/spec/tree/9d36019973201a19f9c9ebb0f10828b2fe2374aa/test/core).
+The test tooling converts WAST scripts to module fixtures with wasm-tools.
+Haskell must classify all 7,132 fixtures, including 2,476 valid binaries,
+7 valid text inputs and 4,649 invalid inputs. Every accepted module must
+round-trip through native binary and canonical WAT. The independent
+validator checks both outputs. Wasmtime then runs the 258 original scripts
+with all 2,229 executable modules replaced by Haskell-generated binaries.
+No reference output substitutes for an unsupported module.
+
+## Scope
+
+The target is Core 3.0. Other profile selectors in the old IO API return
+an error. Experimental proposals and the component model are outside this
+target. The text reader supports the canonical indexed output and a subset
+of hand-written WAT abbreviations. Most WAST fixtures arrive as binaries,
+so the suite does not establish support for arbitrary WAT source or WAST
+script parsing. Encoding normalizes LEBs, section layout and element
+abbreviations, and moves custom sections to the end. Use the original
+bytes when byte fidelity matters. Parsing uses resource limits including
+100,000 vector entries, 1,024 binary control levels, 256 text nesting
+levels and four million text characters. Validation cannot prevent runtime
+traps or guarantee availability of proposals in a particular engine.
+
+## Benchmarks
+
+Run `stack run canopy-example > canopy.wat`, `stack run wasm-benchmark`
+and `node benchmark/run.cjs` with the Playwright browsers installed.
+Set `NODE_ONLY=1` to use Node alone. The driver alternates execution order,
+checks outputs, and reports samples in milliseconds. See
+[benchmark results](benchmark/README.md) for the methodology and results.

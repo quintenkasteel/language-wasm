@@ -58,7 +58,7 @@ field :: Field -> Builder
 field (Field t mutable) = value t <> word8 (if mutable then 1 else 0)
 
 signature :: Signature -> Builder
-signature (Signature ps r) = word8 0x60 <> vector value ps <> vector value (maybe [] pure r)
+signature (FunctionType ps rs) = word8 0x60 <> vector value ps <> vector value rs
 
 -- | Encode a validated module, sharing signatures in first-use order.
 encode :: ValidatedModule -> B.ByteString
@@ -82,10 +82,12 @@ encode checked = L.toStrict . toLazyByteString $ mconcat
       ++ concat [concatMap indirect ops | Function _ _ ops <- functions]
     indirect op = case op of
       CallIndirect s -> [s]
-      Block _ xs -> concatMap indirect xs
-      Loop _ xs -> concatMap indirect xs
-      If _ xs ys -> concatMap indirect (xs ++ ys)
+      BlockSig t xs -> indexed t ++ concatMap indirect xs
+      LoopSig t xs -> indexed t ++ concatMap indirect xs
+      IfSig t xs ys -> indexed t ++ concatMap indirect (xs ++ ys)
       _ -> []
+    indexed (Signature [] _) = []
+    indexed t = [t]
     limits (Limits lo hi) = word8 (maybe 0 (const 1) hi) <> unsigned lo <> foldMap unsigned hi
     declarations = [word8 3 <> word8 0 <> vector func fs | let fs = declaredFunctions res, not (null fs)]
     func (FuncIdx i) = unsigned i
@@ -148,10 +150,10 @@ instruction ids op = case op of
   F64Const x -> word8 0x44 <> word64LE x
   Unreachable -> word8 0
   Nop -> word8 1
-  Block t xs -> word8 2 <> blockType t <> body xs
-  Loop t xs -> word8 3 <> blockType t <> body xs
-  If t xs [] -> word8 4 <> blockType t <> body xs
-  If t xs ys -> word8 4 <> blockType t <> foldMap emit xs <> word8 5 <> body ys
+  BlockSig t xs -> word8 2 <> blockType t <> body xs
+  LoopSig t xs -> word8 3 <> blockType t <> body xs
+  IfSig t xs [] -> word8 4 <> blockType t <> body xs
+  IfSig t xs ys -> word8 4 <> blockType t <> foldMap emit xs <> word8 5 <> body ys
   Br l -> word8 12 <> label l
   BrIf l -> word8 13 <> label l
   BrTable ls l -> word8 14 <> vector label ls <> label l
@@ -164,7 +166,8 @@ instruction ids op = case op of
   where
     gc code (TypeIdx i) = word8 251 <> word8 code <> unsigned i
     emit = instruction ids
-    blockType = maybe (word8 0x40) value
+    blockType (Signature [] t) = maybe (word8 0x40) value t
+    blockType t = leb True (toInteger (ids Map.! t))
     body xs = foldMap emit xs <> word8 11
     label (LabelIdx i) = unsigned i
 
