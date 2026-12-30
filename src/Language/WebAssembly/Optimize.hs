@@ -4,11 +4,11 @@ module Language.WebAssembly.Optimize
 import Data.List (foldl')
 import Language.WebAssembly.AST
 import Language.WebAssembly.Validate
-import Language.WebAssembly.Scan (vectorizeScans)
+import Language.WebAssembly.Scan (vectorizeScans, fastForward)
 import Language.WebAssembly.Calls (inlineSmall, tailLoops)
 import Language.WebAssembly.Specialize (specialize)
 
-data Pass = FoldIntegers | RemoveNops | RemoveDeadCode | FuseLocals | SpecializeGC | TailLoops | InlineSmall | VectorizeScans
+data Pass = FoldIntegers | RemoveNops | RemoveDeadCode | FuseLocals | SpecializeGC | TailLoops | InlineSmall | VectorizeScans | FastForward
   deriving (Eq,Show,Enum,Bounded)
 
 -- | Bottom-up, including both arms of conditionals. Revalidate after edits.
@@ -33,6 +33,7 @@ optimize = optimizeWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeGC,FoldI
 optimizeWith :: [Pass] -> ValidatedModule -> Either ValidationError ValidatedModule
 optimizeWith passes v = validate (foldl' step (toModule v) passes)
   where
+    step m FastForward = fastForward m
     step m VectorizeScans = vectorizeScans m
     step m TailLoops = tailLoops m
     step m InlineSmall = inlineSmall m

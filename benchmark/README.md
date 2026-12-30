@@ -1,5 +1,38 @@
 # Native Wasm versus equivalent JavaScript
 
+## Throughput preset
+
+Run `stack run wasm-optimizations`, `node optimizations/check.mjs` and
+`node benchmark/speed.mjs` from the repository root. Set
+`WASM_BROWSERS=1` for the differential checks with Playwright installed.
+
+The [run medians](speed.csv) are milliseconds on a shared Linux worker
+using Node 24.24.0. Each variant gets 12 warmups and 30 timed samples
+in rotating order. The table uses the median of five process medians.
+Every timed result is checked. Startup and input preparation are excluded.
+
+| Work per sample | JS | Wasm | Checked Wasm |
+|---|---:|---:|---:|
+| Map/filter/sum on one million i32 values | 1.807 | 0.243 SIMD, 1.465 scalar | — |
+| Ordered hash of one million updates | 1.442 | — | 1.368 |
+| 50,000 final-state queries | 5.078 | 3.505 | 3.622 |
+| 100,000 short three-argument calls | 0.836 | 1.085 | 1.244 |
+
+The JS fold uses a branchless mask over the same memory with a local
+array argument. This is a faster JS baseline than the earlier combined
+test. Compare columns within a row. The ordered hash runs entirely inside
+each language and has no per-state observable callback. The small timing
+difference for that row is inconclusive.
+
+Both final-state implementations compose powers of a wrapping affine
+update. Each query advances by 1,000,000 to 1,049,999 steps. The short
+calls perform zero to seven steps. JS still wins these frequent tiny calls.
+For the previous checked wrapper, the same final-state and short-call
+tests took 7.217 and 7.751 ms respectively. The old and new processes
+alternated which ran first. To reproduce the old timings, run this
+benchmark with only the bridge import pointed at `js/bridge.mjs` from
+commit `4e7d6a9`. The Wasm module stays identical.
+
 ## Combined optimizations
 
 Run from the checkout with Node 24 and Stack.

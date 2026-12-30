@@ -6,7 +6,7 @@ category: Language
 build-type: Simple
 license: NONE
 data-files: js/bridge.mjs
-extra-source-files: optimizations/train.mjs, optimizations/check.mjs, benchmark/combined.mjs, benchmark/combined.csv, benchmark/tiers.cjs, benchmark/firefox.cjs, benchmark/tiers.csv, benchmark/updates.cjs, benchmark/updates.csv, benchmark/run.cjs, benchmark/README.md, benchmark/medians.csv, benchmark/optimized.csv, test/browser.cjs, test/ffi-cases.mjs, test/ffi.mjs, test/resource.mjs, test/scan.mjs, test/golden/ffi.wat, scripts/runtime.py, canopy/run.mjs, scripts/spec.py, scripts/conformance.sh, README.md, test/golden/add.wat, test/golden/gc.wat, test/runtime.mjs
+extra-source-files: optimizations/cases.mjs, benchmark/speed.mjs, benchmark/speed.csv, optimizations/train.mjs, optimizations/check.mjs, benchmark/combined.mjs, benchmark/combined.csv, benchmark/tiers.cjs, benchmark/firefox.cjs, benchmark/tiers.csv, benchmark/updates.cjs, benchmark/updates.csv, benchmark/run.cjs, benchmark/README.md, benchmark/medians.csv, benchmark/optimized.csv, test/browser.cjs, test/ffi-cases.mjs, test/ffi.mjs, test/resource.mjs, test/scan.mjs, test/golden/ffi.wat, scripts/runtime.py, canopy/run.mjs, scripts/spec.py, scripts/conformance.sh, README.md, test/golden/add.wat, test/golden/gc.wat, test/runtime.mjs
 
 common defaults
   default-language: Haskell2010

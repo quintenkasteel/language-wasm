@@ -94,6 +94,30 @@ main = hspec $ do
       let body = [C.Scope "outer" Nothing [C.Get "x",C.Choose Nothing [C.Jump "outer"] []], C.Get "x"]
       out <- either (fail . show) pure (C.compile (program [fn "main" body]))
       C.wat out `shouldSatisfy` T.isInfixOf "br 1"
+  describe "fast-forwarding pure iterations" $ do
+    let program body = C.Program emptyResources
+          [("log", Import "host" "log" (Signature [I32] Nothing))]
+          [C.Procedure "step" [("x",I32)] (Just I32) [] body, C.iterateI32 "run" "step"]
+          [("run","run")] []
+        increment = [C.Get "x", C.Emit (I32Const 12), C.Emit I32Add]
+        generate = C.compileWith [FastForward]
+    it "reduces a pure additive loop to wrapping arithmetic with import offsets" $ do
+      out <- either (fail . show) pure (generate (program increment))
+      C.wat out `shouldSatisfy` T.isInfixOf "i32.mul"
+      C.wat out `shouldSatisfy` (not . T.isInfixOf "return_call")
+      decode (C.wasm out) `shouldBe` Right (toModule (C.validated out))
+      parseWat (C.wat out) `shouldBe` Right (toModule (C.validated out))
+    it "keeps host callbacks, possible traps and nonlinear updates" $ do
+      let cases = [[C.Get "x",C.Invoke "log"] ++ increment,
+                   [C.Get "x",C.Emit (I32Const 0),C.Emit I32DivS],
+                   [C.Get "x",C.Get "x",C.Emit I32Mul]]
+      mapM_ (\body -> fmap C.wasm (generate (program body)) `shouldBe` fmap C.wasm (C.compile (program body))) cases
+    it "does not replace a tail call to a different procedure" $ do
+      let p = program increment
+          other = C.Procedure "other" [("x",I32),("n",I32)] (Just I32) [] [C.Get "n"]
+          changed = p { C.procedures = take 1 (C.procedures p) ++
+                         [(C.iterateI32 "other" "step"){C.symbol="run"},other] }
+      fmap C.wasm (generate changed) `shouldBe` fmap C.wasm (C.compile changed)
   describe "SIMD scan recognition" $ do
     let program body = C.Program emptyResources{memory=Just (Limits 1 Nothing)} []
           [C.Procedure "step" [("x",I32)] (Just I32) [] body, C.scanI32 "scan" "step"]

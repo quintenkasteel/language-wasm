@@ -19,17 +19,40 @@ function check(type, value, where) {
 
 function wrap(fn, receiver, label, params, results) {
   if (typeof fn !== 'function') throw new TypeError('Missing function ' + label)
-  // Select once when linking. Keep the receiver, arity and both range
-  // checks even for the common single-argument integer ABI.
-  if (params.length === 1 && params[0] === 'i32' &&
-      results.length === 1 && results[0] === 'i32') {
+  // Select once at link time. Fixed signatures need no argument array
+  // or per-call diagnostic strings on the success path.
+  if (params.length <= 3 && params.every(t => t === 'i32') &&
+      (results.length === 0 || (results.length === 1 && results[0] === 'i32'))) {
     const invoke = receiver === undefined ? fn : Function.prototype.bind.call(fn, receiver)
-    return function checkedI32(x) {
-      if (arguments.length !== 1) throw new TypeError(label + ' arity mismatch')
-      if (typeof x !== 'number' || (x | 0) !== x) throw new TypeError(label + ' argument 0 expected i32')
-      const result = invoke(x)
-      if (typeof result !== 'number' || (result | 0) !== result) throw new TypeError(label + ' result expected i32')
-      return result
+    const hasResult = results.length === 1
+    function arg(x, index) {
+      if (typeof x !== 'number' || (x | 0) !== x)
+        throw new TypeError(label + ' argument ' + index + ' expected i32')
+      return x
+    }
+    function finish(x) {
+      if (hasResult) {
+        if (typeof x !== 'number' || (x | 0) !== x) throw new TypeError(label + ' result expected i32')
+      } else if (x !== undefined) throw new TypeError(label + ' expected void')
+      return x
+    }
+    switch (params.length) {
+      case 0: return function checked0() {
+        if (arguments.length !== 0) throw new TypeError(label + ' arity mismatch')
+        return finish(invoke())
+      }
+      case 1: return function checked1(x) {
+        if (arguments.length !== 1) throw new TypeError(label + ' arity mismatch')
+        return finish(invoke(arg(x,0)))
+      }
+      case 2: return function checked2(x,y) {
+        if (arguments.length !== 2) throw new TypeError(label + ' arity mismatch')
+        return finish(invoke(arg(x,0),arg(y,1)))
+      }
+      case 3: return function checked3(x,y,z) {
+        if (arguments.length !== 3) throw new TypeError(label + ' arity mismatch')
+        return finish(invoke(arg(x,0),arg(y,1),arg(z,2)))
+      }
     }
   }
   return (...args) => {
@@ -82,14 +105,21 @@ function view(memory, ptr, length) {
   return new Uint8Array(memory.buffer, ptr, length)
 }
 
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
 export function readUtf8(memory, ptr, length) {
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(view(memory, ptr, length))
+  return decoder.decode(view(memory, ptr, length))
 }
 
 export function writeUtf8(memory, ptr, text, capacity) {
   if (typeof text !== 'string') throw new TypeError('Expected string')
-  const bytes = new TextEncoder().encode(text)
   const dest = view(memory, ptr, capacity)
+  // At most three bytes per UTF-16 code unit. Never partially overwrite
+  // the destination when there may be insufficient space.
+  if (text.length * 3 <= capacity) return encoder.encodeInto(text, dest).written
+  if (text.length > capacity) throw new RangeError('Insufficient string capacity')
+  const bytes = encoder.encode(text)
   if (bytes.length > capacity) throw new RangeError('Insufficient string capacity')
   dest.set(bytes)
   return bytes.length

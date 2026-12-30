@@ -18,9 +18,10 @@ main = do
         a <- either (fail . show) pure result
         B.writeFile ("opt-" ++ name ++ ".wasm") (wasm a)
         pure a
-      passes = [SpecializeGC,FoldIntegers,VectorizeScans,TailLoops]
+      passes = [SpecializeGC,FoldIntegers,FastForward,VectorizeScans,TailLoops]
   plain <- emitFile "plain" (compile workload)
   fast <- emitFile "fast" (compileWith passes workload)
+  _ <- emitFile "speed" (compileFast workload)
   _ <- emitFile "profile" (instrument workload)
   samples <- readProcess "node" ["optimizations/train.mjs"] ""
   let counts = M.fromList [(T.pack key,read n) | line <- lines samples, [key,n] <- [words line]]
@@ -60,6 +61,17 @@ workload = Program layout [] fs [(symbol f,symbol f) | f <- fs, symbol f /= "mak
       , foldPacked "wide" (0::Int64) stages Sum
       , foldPacked "product" (0::Int32) [KeepEqual 3] Product
       , foldPacked "xor" (0::Int64) [] BitXor
+      , foldPackedSIMD "smallV" (0::Int32) stages Sum
+      , foldPackedSIMD "wideV" (0::Int64) stages Sum
+      , foldPackedSIMD "productV" (0::Int32) [KeepEqual 3] Product
+      , foldPackedSIMD "xorV" (0::Int64) [] BitXor
+      , foldPackedSIMD "product64" (0::Int64) [KeepBelow 0,MaskBy 255,AddBy 1] Product
+      , foldPackedSIMD "xor32" (0::Int32) [KeepAbove 0,AddBy 15] BitXor
+      , iterateI32 "advance" "next", iterateI32 "advanceEven" "even"
+      , iterateI32 "advanceZero" "zero", step "increment" 1 (-12), iterateI32 "advanceAdd" "increment"
+      , Procedure "digest" [("h",I32),("value",I32)] (Just I32) []
+          [Get "h",Emit (I32Const 31),Emit I32Mul,Get "value",Emit I32Add]
+      , foldStepsI32 "summarize" "increment" "digest"
       , field
       , Procedure "make" [("x",I32)] (Just (Ref NonNull record)) []
           [Emit (I32Const 9),Get "x",Emit (StructNew record)]

@@ -134,9 +134,40 @@ Use `compileWith` or `optimizeWith` for explicit pass selection. The
 indexed Core codec preserves the supplied program and does no optimization.
 
 For repeated work, expose one loop over a buffer or a count. Keep the
-checked bridge for calls from JavaScript. Unary i32 signatures have a
-specialized wrapper which checks arity, argument and result without
-allocating an argument array on each invocation.
+checked bridge for calls from JavaScript. Functions taking zero to three i32 arguments and returning an i32 or
+no result have specialized wrappers that check arity, arguments and
+results without allocating an argument array on each invocation.
+
+### Choosing a throughput-oriented build
+
+`Compiler.compileFast` is an opt-in preset for SIMD-capable targets.
+It specializes immutable GC values, simplifies integer arithmetic,
+recognizes pure iterations and scans, lowers self tail calls and inlines
+small helpers. Inlining and vector instructions can increase module size.
+Choose the procedure by the output your application needs.
+
+| Required result | Procedure | Behavior |
+|---|---|---|
+| Final state | `iterateI32` | `FastForward` can skip pure intermediate steps |
+| Aggregate of updated states | `foldStepsI32` | No intermediate buffer, ordered reducer calls |
+| Every updated state | `scanI32` | Checked output slice, eligible loops use SIMD |
+| Fold of an existing packed array | `foldPackedSIMD` | Four i32 or two i64 values per vector plus a scalar tail |
+| Immediate JS effect | An imported function | Preserves the callback at the point of use |
+
+For custom passes, place `FastForward` after specialization and before
+`TailLoops` or `InlineSmall`. It matches the exact `iterateI32` loop when
+the step is a pure wrapping sequence of additions, subtractions and
+multiplications by i32 constants. For an update of the form `a*x+b`, it
+composes powers of the update in at most 31 iterations. Constant and
+additive steps take constant time. Nonpositive counts preserve the seed.
+Unknown calls, host effects, memory accesses and possible traps prevent
+this shortcut.
+
+`foldStepsI32 "summarize" "increment" "digest"` emits a function taking
+state, signed count and initial accumulator. It calls `increment(state)`
+and then `digest(accumulator, newState)` for each step, returning the last
+accumulator. Include the two referenced procedures in the same program.
+See [the example](optimizations/Main.hs) and [measurements](benchmark/README.md#throughput-preset).
 
 ### Batch generation
 

@@ -3,7 +3,7 @@
 -- precede definitions even when a caller references a later definition.
 module Language.WebAssembly.Compiler
   ( Program (..), Procedure (..), Statement (..), SourceSpan (..), LinkError (..)
-  , Artifact (..), iterateI32, scanI32, compile, compileOptimized, compileWith
+  , Artifact (..), iterateI32, foldStepsI32, scanI32, compile, compileOptimized, compileFast, compileWith
   ) where
 
 import Control.Monad (foldM)
@@ -79,6 +79,12 @@ compile = compileWith []
 
 compileOptimized :: Program -> Either LinkError Artifact
 compileOptimized = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeGC,FoldIntegers]
+
+-- | Throughput preset for targets with SIMD. Only pure, recognized
+-- loops may skip work. Keep the ordinary preset for smaller binaries.
+compileFast :: Program -> Either LinkError Artifact
+compileFast = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeGC,FoldIntegers,
+                           FastForward,VectorizeScans,TailLoops,InlineSmall,FuseLocals,FoldIntegers]
 
 compileWith :: [Pass] -> Program -> Either LinkError Artifact
 compileWith passes program = do
@@ -165,3 +171,17 @@ scanI32 name update = Procedure name [("state",I32),("count",I32),("ptr",I32)] (
       ]
   , Get "state"
   ])
+
+-- | Consume each updated state immediately in Wasm without storing a
+-- buffer. Arguments are initial state, signed count and initial accumulator.
+-- The reducer takes (accumulator, new state). Both calls retain their
+-- original order, including traps and host effects.
+foldStepsI32 :: Text -> Text -> Text -> Procedure
+foldStepsI32 name update reduce =
+  Procedure name [("state",I32),("count",I32),("acc",I32)] (Just I32) []
+    [ Get "count", Emit (I32Const 0), Emit I32LeS
+    , Choose Nothing [Get "acc", Emit Return] []
+    , Repeat "fold" Nothing
+        [ Get "acc", Get "state", Invoke update, Tee "state", Invoke reduce, Set "acc"
+        , Get "count", Emit (I32Const 1), Emit I32Sub, Tee "count", JumpIf "fold" ]
+    , Get "acc" ]

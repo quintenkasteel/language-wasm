@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Canonical checked scan and a conservative SIMD rewrite. The three
 -- parameters are state, signed count and unsigned byte offset.
-module Language.WebAssembly.Scan (scanPrefix, vectorizeScans) where
+module Language.WebAssembly.Scan (scanPrefix, vectorizeScans, fastForward) where
 
 import Data.Bits (shiftR)
 import Data.Int (Int32)
@@ -41,14 +41,6 @@ vectorizeScans (ModuleWith r imports fs exports) =
           Function sig [V128] (prefix ++ (if factor == 1 then vectorPart delta else affinePart factor delta) ++
             [LocalGet count, If Nothing [loop] [], LocalGet state])
     change f = f
-    -- Symbolically compose only total operations with constant operands.
-    affine (LocalGet (LocalIdx 0):rest) = go 1 0 rest
-    affine _ = Nothing
-    go a b [] = Just (a,b)
-    go a b (I32Const n:I32Add:xs) = go a (b+n) xs
-    go a b (I32Const n:I32Sub:xs) = go a (b-n) xs
-    go a b (I32Const n:I32Mul:xs) = go (a*n) (b*n) xs
-    go _ _ _ = Nothing
     scalar i =
       [ LocalGet ptr, LocalGet state, Call i, LocalTee state, Access Store32 (MemArg 2 0)
       , LocalGet ptr, I32Const 4, I32Add, LocalSet ptr
@@ -113,3 +105,54 @@ affinePart a b =
     b2 = b*a+b
     b3 = b2*a+b
     b4 = b3*a+b
+
+affine :: [Instruction] -> Maybe (Int32,Int32)
+-- Symbolically compose only total operations with constant operands.
+affine (LocalGet (LocalIdx 0):rest) = go 1 0 rest
+  where
+    go a b [] = Just (a,b)
+    go a b (I32Const n:I32Add:xs) = go a (b+n) xs
+    go a b (I32Const n:I32Sub:xs) = go a (b-n) xs
+    go a b (I32Const n:I32Mul:xs) = go (a*n) (b*n) xs
+    go _ _ _ = Nothing
+affine _ = Nothing
+
+-- | An exact iterateI32 with a proven pure affine update. Requiring a
+-- self tail call excludes lookalike wrappers that delegate to other code.
+fastForward :: Module -> Module
+fastForward (ModuleWith r imports fs exports) =
+  ModuleWith r imports (zipWith change [fromIntegral imported ..] fs) exports
+  where
+    imported = length imports
+    defs = Seq.fromList fs
+    change self (Function sig [] body)
+      | sig == FunctionType [I32,I32] [I32]
+      , [LocalGet n,I32Const 0,I32LeS,If (Just I32) [LocalGet x] more] <- body
+      , n == count, x == state
+      , [LocalGet y,Call (FuncIdx i),LocalGet m,I32Const 1,I32Sub,ReturnCall target] <- more
+      , y == state, m == count, target == FuncIdx self
+      , Just (Function (FunctionType [I32] [I32]) [] step) <- Seq.lookup (fromIntegral i - imported) defs
+      , Just (a,b) <- affine step =
+          let (locals,positive) = advance a b
+          in Function sig locals [LocalGet count,I32Const 0,I32LeS,
+                                  If (Just I32) [LocalGet state] positive]
+    change _ f = f
+
+-- Compose powers of the update modulo 2^32, consuming one count bit
+-- per iteration. No division, including for non-invertible multipliers.
+advance :: Int32 -> Int32 -> ([ValueType],[Instruction])
+advance 0 b = ([],[I32Const b])
+advance 1 b = ([],[LocalGet state,LocalGet count,I32Const b,I32Mul,I32Add])
+advance a b =
+  ([I32,I32],
+   [ I32Const a,LocalSet scale,I32Const b,LocalSet offset
+   , Loop Nothing
+       [ LocalGet count,I32Const 1,I32And
+       , If Nothing [LocalGet state,LocalGet scale,I32Mul,LocalGet offset,I32Add,LocalSet state] []
+       , LocalGet offset,LocalGet scale,I32Const 1,I32Add,I32Mul,LocalSet offset
+       , LocalGet scale,LocalGet scale,I32Mul,LocalSet scale
+       , LocalGet count,I32Const 1,I32ShrU,LocalTee count,BrIf (LabelIdx 0) ]
+   , LocalGet state ])
+  where
+    scale = LocalIdx 2
+    offset = LocalIdx 3
