@@ -7,6 +7,8 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
 import Language.WebAssembly
 import Language.WebAssembly.Numeric (operators, accessInfo)
+import qualified Data.Map.Strict as Map
+import qualified Language.WebAssembly.SIMD as V
 import System.Environment (lookupEnv)
 import System.Process (callProcess)
 import Test.Hspec
@@ -37,6 +39,15 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "SIMD" $ do
+    it "round trips all standard and relaxed operations" $ do
+      Map.size V.byOpcode `shouldBe` 256
+      v <- checked vectorModule
+      decode (encode v) `shouldBe` Right vectorModule
+      parseWat (renderWat v) `shouldBe` Right vectorModule
+    it "rejects a lane beyond the vector" $
+      buildModule [] [("bad",Function (Signature [V128] (Just I32)) []
+        [LocalGet (LocalIdx 0),Simd "i32x4.extract_lane" Nothing [4]])] `shouldSatisfy` isLeft
   describe "managed types" $ do
     it "round trips a recursive group with typed calls" $ do
       v <- gcExample
@@ -210,6 +221,8 @@ integration = do
   callProcess "node" ["test/runtime.mjs", T.unpack (renderWat v), show (B.unpack (encode v)), "resources"]
   gc <- gcExample
   callProcess "node" ["test/runtime.mjs",T.unpack (renderWat gc),show (B.unpack (encode gc)), "gc"]
+  vec <- checked vectorModule
+  callProcess "node" ["test/runtime.mjs",T.unpack (renderWat vec),show (B.unpack (encode vec)), "simd"]
 
 resourceModule :: Module
 resourceModule = ModuleWith res [] functions exports
@@ -234,3 +247,16 @@ resourceModule = ModuleWith res [] functions exports
 
 gcExample :: IO ValidatedModule
 gcExample = B.readFile "test/golden/gc.wat" >>= either (fail . show) checked . parseWatBytes
+
+vectorModule :: Module
+vectorModule = ModuleWith (emptyResources {memory = Just (Limits 1 Nothing)}) []
+  (demo : map generate (Map.toList V.byMnemonic)) [Export "lane" (FuncIdx 0)]
+  where
+    demo = Function (Signature [] (Just I32)) []
+      [I32Const 21, Simd "i32x4.splat" Nothing [], I32Const 21, Simd "i32x4.splat" Nothing [],
+       Simd "i32x4.add" Nothing [], Simd "i32x4.extract_lane" Nothing [3]]
+    generate (name,op) =
+      let ps = V.inputs op
+          get = zipWith (\i _ -> LocalGet (LocalIdx i)) [0..] ps
+          arg = (\a -> MemArg a 0) <$> V.alignment op
+      in Function (Signature ps (V.output op)) [] (get ++ [Simd name arg (replicate (V.immediateCount op) 0)])

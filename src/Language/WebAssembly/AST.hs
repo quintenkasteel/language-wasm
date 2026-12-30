@@ -4,14 +4,14 @@ module Language.WebAssembly.AST where
 import Data.ByteString (ByteString)
 import Data.Int (Int32, Int64)
 import Data.Text (Text)
-import Data.Word (Word32, Word64)
+import Data.Word (Word8, Word32, Word64)
 
 newtype LocalIdx = LocalIdx Word32 deriving (Eq, Ord, Show)
 newtype FuncIdx = FuncIdx Word32 deriving (Eq, Ord, Show)
 
 newtype TypeIdx = TypeIdx Word32 deriving (Eq, Ord, Show)
 data Nullability = Nullable | NonNull deriving (Eq, Ord, Show)
-data ValueType = I32 | I64 | F32 | F64 | ExternRef | FuncRef | Ref Nullability TypeIdx deriving (Eq, Ord, Show)
+data ValueType = I32 | I64 | F32 | F64 | V128 | ExternRef | FuncRef | Ref Nullability TypeIdx deriving (Eq, Ord, Show)
 data Signature = Signature [ValueType] (Maybe ValueType) deriving (Eq, Ord, Show)
 data Import = Import Text Text Signature deriving (Eq, Ord, Show)
 newtype GlobalIdx = GlobalIdx Word32 deriving (Eq, Ord, Show)
@@ -70,6 +70,7 @@ data Instruction
   | StructNew TypeIdx | StructNewDefault TypeIdx
   | StructGet TypeIdx Word32 | StructSet TypeIdx Word32
   | ArrayNew TypeIdx | ArrayNewDefault TypeIdx | ArrayGet TypeIdx | ArraySet TypeIdx | ArrayLen
+  | Simd Text (Maybe MemArg) [Word8]
   | Block (Maybe ValueType) [Instruction]
   | Loop (Maybe ValueType) [Instruction]
   | If (Maybe ValueType) [Instruction] [Instruction]

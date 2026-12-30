@@ -10,14 +10,18 @@ try {
   const wasm = join(dir, 'module.wasm')
   const bytes = Buffer.from(JSON.parse(process.argv[3]))
   writeFileSync(wat, process.argv[2])
-  if (process.argv[4] === "gc") {
+  if (["gc","simd"].includes(process.argv[4])) {
     const { instance } = await WebAssembly.instantiate(bytes)
-    assert.equal(instance.exports.apply(), 42)
-    assert.equal(instance.exports.tail(), 42)
-    assert.equal(instance.exports.tailRef(), 42)
-    assert.equal(instance.exports.first(), 42)
-    assert.equal(instance.exports.get(), 42)
-    assert.equal(instance.exports.size(), 3)
+    if (process.argv[4] === "simd") {
+      assert.equal(instance.exports.lane(), 42)
+    } else {
+      assert.equal(instance.exports.apply(), 42)
+      assert.equal(instance.exports.tail(), 42)
+      assert.equal(instance.exports.tailRef(), 42)
+      assert.equal(instance.exports.first(), 42)
+      assert.equal(instance.exports.get(), 42)
+      assert.equal(instance.exports.size(), 3)
+    }
     if (process.env.WASM_TOOLS === "1") {
       execFileSync("wasm-tools", ["parse", wat, "-o", wasm])
       execFileSync("wasm-tools", ["validate", wasm])

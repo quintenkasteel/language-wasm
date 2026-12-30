@@ -13,6 +13,7 @@ import Data.Text (Text)
 import qualified Data.Text.Encoding as UTF8
 import Data.Word (Word8, Word32)
 import Language.WebAssembly.AST
+import qualified Language.WebAssembly.SIMD as V
 import Language.WebAssembly.Numeric (byCode)
 
 data DecodeError = DecodeError Int64 String deriving (Eq, Show)
@@ -66,6 +67,7 @@ val = getWord8 >>= \b -> case b of
   0x7e -> pure I64
   0x7d -> pure F32
   0x7c -> pure F64
+  0x7b -> pure V128
   0x70 -> pure FuncRef
   0x6f -> pure ExternRef
   0x63 -> Ref Nullable <$> heap
@@ -254,6 +256,11 @@ instructions signature depth
       209 -> pure RefIsNull
       210 -> RefFunc . FuncIdx <$> u32
       212 -> pure RefAsNonNull
+      253 -> do
+        code <- u32
+        (mn,info) <- maybe (fail "unknown SIMD operation") pure (M.lookup code V.byOpcode)
+        arg <- traverse (const (MemArg <$> u32 <*> u32)) (V.alignment info)
+        Simd mn arg <$> replicateM (V.immediateCount info) getWord8
       251 -> do
         sub <- u32
         let tid = TypeIdx <$> u32

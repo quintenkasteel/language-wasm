@@ -84,6 +84,10 @@ renderWat checked = "(module" <> groupTypes <> foldMap imp imports <> resources 
 
 instruction :: Instruction -> Text
 instruction op = case op of
+  Simd name arg bytes -> name
+    <> foldMap (\(MemArg align off) -> " offset=" <> number off <> " align=" <> number ((2::Int)^align)) arg
+    <> (if name == "v128.const" then " i8x16" else "")
+    <> foldMap ((" " <>) . number) bytes
   RefNull i -> "ref.null " <> tid i
   RefFunc (FuncIdx i) -> "ref.func " <> number i
   RefIsNull -> "ref.is_null"

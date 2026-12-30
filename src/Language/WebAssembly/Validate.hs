@@ -2,12 +2,14 @@ module Language.WebAssembly.Validate
   ( ValidatedModule, validate, toModule, ValidationError (..), Problem (..) ) where
 
 import Control.Monad (foldM, forM_, unless, when)
+import qualified Data.Map.Strict as M
 import qualified Data.Sequence as Seq
 import qualified Data.Set as Set
 import Data.Foldable (toList)
 import Data.Maybe (isNothing)
 import Data.Text (Text)
 import Language.WebAssembly.AST
+import qualified Language.WebAssembly.SIMD as V
 import Language.WebAssembly.Numeric (numeric, accessInfo)
 
 newtype ValidatedModule = Checked Module deriving (Eq, Show)
@@ -28,7 +30,7 @@ data Problem = UnknownLocal LocalIdx | UnknownFunction FuncIdx
              | Underflow | Mismatch ValueType ValueType | UnknownLabel LabelIdx
              | BadBranchTable | WrongBlockResult | InvalidTailCall | Unsupported Instruction
              | MissingMemory | MissingTable | BadAlignment | InvalidGlobal GlobalIdx
-             | InvalidGC String
+             | InvalidGC String | InvalidSIMD
              | Inside Int Problem deriving (Eq, Show)
 
 validate :: Module -> Either ValidationError ValidatedModule
@@ -179,6 +181,17 @@ frame res declared locals functions result labels body = foldM step (Stack False
           pure (if tailCall then dead else give r rest)
         _ -> invalid "expected function type"
     effect s op = case op of
+      Simd name arg bytes -> do
+        info <- maybe (Left InvalidSIMD) pure (M.lookup name V.byMnemonic)
+        unless (length bytes == V.immediateCount info && all ((< V.laneBound info) . fromIntegral) bytes)
+          (Left InvalidSIMD)
+        case (V.alignment info,arg) of
+          (Nothing,Nothing) -> pure ()
+          (Just limit,Just (MemArg n _)) -> do
+            when (isNothing (memory res)) (Left MissingMemory)
+            when (n > limit) (Left BadAlignment)
+          _ -> Left InvalidSIMD
+        give (V.output info) <$> foldM pop s (reverse (V.inputs info))
       RefNull i -> getType i >> pure (push (Just (Ref Nullable i)) s)
       RefFunc i@(FuncIdx n) -> do
         unless (Set.member i declared) (invalid "undeclared function reference")
@@ -189,7 +202,7 @@ frame res declared locals functions result labels body = foldM step (Stack False
       RefIsNull -> do
         (t,rest) <- popAny s
         case t of
-          Just x | x `elem` [I32,I64,F32,F64] -> invalid "expected reference"
+          Just x | x `elem` [I32,I64,F32,F64,V128] -> invalid "expected reference"
           _ -> pure (push (Just I32) rest)
       RefAsNonNull -> do
         (t,rest) <- popAny s
@@ -265,7 +278,7 @@ frame res declared locals functions result labels body = foldM step (Stack False
       Select -> do
         (a,s1) <- pop s I32 >>= popAny
         (b,s2) <- popAny s1
-        unless (all (\t -> t `elem` [I32,I64,F32,F64]) (toList a ++ toList b)) (invalid "untyped select on references")
+        unless (all (\t -> t `elem` [I32,I64,F32,F64,V128]) (toList a ++ toList b)) (invalid "untyped select on references")
         case (a,b) of
           (Just x,Just y) | x /= y -> Left (Mismatch x y)
           _ -> pure (push (maybe b Just a) s2)

@@ -21,6 +21,7 @@ library
     Language.WebAssembly
     Language.WebAssembly.AST
     Language.WebAssembly.Numeric
+    Language.WebAssembly.SIMD
     Language.WebAssembly.Validate
     Language.WebAssembly.Binary
     Language.WebAssembly.Pretty

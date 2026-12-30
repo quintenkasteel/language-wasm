@@ -10,6 +10,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text.Encoding as Text
 import Data.Word (Word8)
 import Language.WebAssembly.AST
+import qualified Language.WebAssembly.SIMD as V
 import Language.WebAssembly.Decode (decode, DecodeError (..))
 import Language.WebAssembly.Numeric (numeric)
 import Language.WebAssembly.Validate (ValidatedModule, toModule)
@@ -38,6 +39,7 @@ section _ _ [] = mempty
 section tag put xs = word8 tag <> sized (vector put xs)
 
 value :: ValueType -> Builder
+value V128 = word8 0x7b
 value I32 = word8 0x7f
 value I64 = word8 0x7e
 value F32 = word8 0x7d
@@ -108,6 +110,8 @@ encode checked = L.toStrict . toLazyByteString $ mconcat
 
 instruction :: Map.Map Signature Int -> Instruction -> Builder
 instruction ids op = case op of
+  Simd name arg bytes -> word8 253 <> unsigned (V.opcode (V.byMnemonic Map.! name))
+    <> foldMap (\(MemArg align off) -> unsigned align <> unsigned off) arg <> foldMap word8 bytes
   RefNull (TypeIdx i) -> word8 0xd0 <> leb True (toInteger i)
   RefIsNull -> word8 0xd1
   RefFunc (FuncIdx i) -> word8 0xd2 <> unsigned i

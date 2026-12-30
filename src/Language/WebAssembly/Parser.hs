@@ -13,6 +13,7 @@ import qualified Data.Text.Encoding as UTF8
 import Data.Word (Word32)
 import GHC.Float (castFloatToWord32, castDoubleToWord64)
 import Language.WebAssembly.AST
+import qualified Language.WebAssembly.SIMD as V
 import Language.WebAssembly.Numeric (byName, accessInfo)
 import Text.Parsec hiding (State, count, label, labels, tab)
 import Text.Parsec.String (Parser)
@@ -82,6 +83,7 @@ bindings ids = do
   pure env
 
 value :: Node -> Result ValueType
+value (A "v128") = Right V128
 value (A "i32") = Right I32
 value (A "i64") = Right I64
 value (A "f32") = Right F32
@@ -307,6 +309,25 @@ instructions funcs locals input = do
             pure (BrTable ls l,rest)
           _ -> Left "missing default target"
       _ | Just op <- M.lookup (T.pack k) simple -> pure (op,ns)
+        | Just info <- M.lookup (T.pack k) V.byMnemonic -> do
+            (arg,after) <- case V.alignment info of
+              Nothing -> pure (Nothing,ns)
+              Just natural -> do
+                (off,more) <- optionNat "offset=" 0 ns
+                (align,rest) <- optionNat "align=" (2^natural) more
+                case lookup align [(2^n,n) | n <- [0..natural]] of
+                  Just n -> pure (Just (MemArg n off),rest)
+                  _ -> Left "bad vector alignment"
+            imm <- case (k,after) of
+              ("v128.const",A "i8x16":more) -> Right more
+              ("v128.const",_) -> Left "expected i8x16 lanes"
+              _ -> Right after
+            let (bytes,rest) = splitAt (V.immediateCount info) imm
+            unless (length bytes == V.immediateCount info) (Left "missing lanes")
+            values <- mapM (\x -> case x of
+                                A s -> integer 8 s
+                                _ -> Left "bad lane") bytes
+            pure (Simd (T.pack k) arg values,rest)
         | Just a <- M.lookup (T.pack k) accesses -> do
             let (_,_,natural) = accessInfo a
             (off,after) <- optionNat "offset=" 0 ns
