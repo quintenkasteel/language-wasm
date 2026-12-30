@@ -25,6 +25,12 @@ try {
     assert.equal(f.max(), 2147483647)
     assert.equal(f.big(), -(2n ** 63n))
     assert.equal(f.last(), 149)
+    assert.equal(f.sumTo(100), 5050)
+    assert.equal(f.choose(0), 5)
+    assert.equal(f.choose(1), 9)
+    assert.equal(f.switch(), 99)
+    assert.ok(Number.isNaN(f.nan()))
+    assert.ok(Object.is(f.negZero(), -0))
     for (let i = 0; i < 150; i++) assert.equal(f['f' + i](), i)
     for (const key of Object.keys(f).filter(k => /^-?\d+$/.test(k))) {
       assert.equal(f[key](), BigInt(key))

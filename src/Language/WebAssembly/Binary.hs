@@ -2,13 +2,14 @@ module Language.WebAssembly.Binary (encode) where
 
 import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
-import Data.ByteString.Builder (Builder, byteString, lazyByteString, toLazyByteString, word8)
+import Data.ByteString.Builder (Builder, byteString, lazyByteString, toLazyByteString, word32LE, word64LE, word8)
 import qualified Data.ByteString.Lazy as L
 import Data.List (group, mapAccumL)
 import qualified Data.Map.Strict as Map
 import qualified Data.Text.Encoding as Text
 import Data.Word (Word8)
 import Language.WebAssembly.AST
+import Language.WebAssembly.Numeric (numeric)
 import Language.WebAssembly.Validate (ValidatedModule, toModule)
 
 -- | Canonical signed and unsigned LEB128. Arithmetic right shift preserves sign.
@@ -37,6 +38,8 @@ section tag put xs = word8 tag <> sized (vector put xs)
 value :: ValueType -> Builder
 value I32 = word8 0x7f
 value I64 = word8 0x7e
+value F32 = word8 0x7d
+value F64 = word8 0x7c
 
 signature :: Signature -> Builder
 signature (Signature ps r) = word8 0x60 <> vector value ps <> vector value (maybe [] pure r)
@@ -75,9 +78,24 @@ instruction op = case op of
   LocalTee (LocalIdx i) -> word8 0x22 <> unsigned i
   I32Const x -> word8 0x41 <> leb True (toInteger x)
   I64Const x -> word8 0x42 <> leb True (toInteger x)
-  I32Add -> word8 0x6a
-  I32Sub -> word8 0x6b
-  I32Mul -> word8 0x6c
-  I64Add -> word8 0x7c
-  I64Sub -> word8 0x7d
-  I64Mul -> word8 0x7e
+  F32Const x -> word8 0x43 <> word32LE x
+  F64Const x -> word8 0x44 <> word64LE x
+  Unreachable -> word8 0
+  Nop -> word8 1
+  Block t xs -> word8 2 <> blockType t <> body xs
+  Loop t xs -> word8 3 <> blockType t <> body xs
+  If t xs [] -> word8 4 <> blockType t <> body xs
+  If t xs ys -> word8 4 <> blockType t <> foldMap instruction xs <> word8 5 <> body ys
+  Br l -> word8 12 <> label l
+  BrIf l -> word8 13 <> label l
+  BrTable ls l -> word8 14 <> vector label ls <> label l
+  Return -> word8 15
+  ReturnCall (FuncIdx i) -> word8 18 <> unsigned i
+  Select -> word8 27
+  _ -> case numeric op of
+    Just (code,_,_,_) -> word8 code
+    Nothing -> error "unvalidated instruction"
+  where
+    blockType = maybe (word8 0x40) value
+    body xs = foldMap instruction xs <> word8 11
+    label (LabelIdx i) = unsigned i

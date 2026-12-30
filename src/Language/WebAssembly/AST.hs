@@ -2,25 +2,57 @@ module Language.WebAssembly.AST where
 
 import Data.Int (Int32, Int64)
 import Data.Text (Text)
-import Data.Word (Word32)
+import Data.Word (Word32, Word64)
 
-newtype LocalIdx = LocalIdx Word32 deriving (Eq, Show)
-newtype FuncIdx = FuncIdx Word32 deriving (Eq, Show)
+newtype LocalIdx = LocalIdx Word32 deriving (Eq, Ord, Show)
+newtype FuncIdx = FuncIdx Word32 deriving (Eq, Ord, Show)
 
-data ValueType = I32 | I64 deriving (Eq, Ord, Show)
+data ValueType = I32 | I64 | F32 | F64 deriving (Eq, Ord, Show)
 data Signature = Signature [ValueType] (Maybe ValueType) deriving (Eq, Ord, Show)
-data Import = Import Text Text Signature deriving (Eq, Show)
-data Export = Export Text FuncIdx deriving (Eq, Show)
+data Import = Import Text Text Signature deriving (Eq, Ord, Show)
+data Export = Export Text FuncIdx deriving (Eq, Ord, Show)
 
 -- | Imports precede definitions in the function index space.
-data Module = Module [Import] [Function] [Export] deriving (Eq, Show)
+data Module = Module [Import] [Function] [Export] deriving (Eq, Ord, Show)
 
 -- | Parameters precede additional locals in the local index space.
-data Function = Function Signature [ValueType] [Instruction] deriving (Eq, Show)
+data Function = Function Signature [ValueType] [Instruction] deriving (Eq, Ord, Show)
 
 data Instruction
   = LocalGet LocalIdx | LocalSet LocalIdx | LocalTee LocalIdx
   | I32Const Int32 | I64Const Int64
-  | I32Add | I32Sub | I32Mul | I64Add | I64Sub | I64Mul
-  | Call FuncIdx | Drop
-  deriving (Eq, Show)
+  | F32Const Word32 | F64Const Word64
+  | Call FuncIdx | ReturnCall FuncIdx | Drop | Select | Nop | Unreachable | Return
+  | Block (Maybe ValueType) [Instruction]
+  | Loop (Maybe ValueType) [Instruction]
+  | If (Maybe ValueType) [Instruction] [Instruction]
+  | Br LabelIdx | BrIf LabelIdx | BrTable [LabelIdx] LabelIdx
+  | I32Eqz | I32Eq | I32Ne | I32LtS | I32LtU
+  | I32GtS | I32GtU | I32LeS | I32LeU | I32GeS
+  | I32GeU | I64Eqz | I64Eq | I64Ne | I64LtS
+  | I64LtU | I64GtS | I64GtU | I64LeS | I64LeU
+  | I64GeS | I64GeU | F32Eq | F32Ne | F32Lt
+  | F32Gt | F32Le | F32Ge | F64Eq | F64Ne
+  | F64Lt | F64Gt | F64Le | F64Ge | I32Clz
+  | I32Ctz | I32Popcnt | I32Add | I32Sub | I32Mul
+  | I32DivS | I32DivU | I32RemS | I32RemU | I32And
+  | I32Or | I32Xor | I32Shl | I32ShrS | I32ShrU
+  | I32Rotl | I32Rotr | I64Clz | I64Ctz | I64Popcnt
+  | I64Add | I64Sub | I64Mul | I64DivS | I64DivU
+  | I64RemS | I64RemU | I64And | I64Or | I64Xor
+  | I64Shl | I64ShrS | I64ShrU | I64Rotl | I64Rotr
+  | F32Abs | F32Neg | F32Ceil | F32Floor | F32Trunc
+  | F32Nearest | F32Sqrt | F32Add | F32Sub | F32Mul
+  | F32Div | F32Min | F32Max | F32Copysign | F64Abs
+  | F64Neg | F64Ceil | F64Floor | F64Trunc | F64Nearest
+  | F64Sqrt | F64Add | F64Sub | F64Mul | F64Div
+  | F64Min | F64Max | F64Copysign | I32WrapI64 | I32TruncF32S
+  | I32TruncF32U | I32TruncF64S | I32TruncF64U | I64ExtendI32S | I64ExtendI32U
+  | I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U | F32ConvertI32S
+  | F32ConvertI32U | F32ConvertI64S | F32ConvertI64U | F32DemoteF64 | F64ConvertI32S
+  | F64ConvertI32U | F64ConvertI64S | F64ConvertI64U | F64PromoteF32 | I32ReinterpretF32
+  | I64ReinterpretF64 | F32ReinterpretI32 | F64ReinterpretI64 | I32Extend8S | I32Extend16S
+  | I64Extend8S | I64Extend16S | I64Extend32S
+  deriving (Eq, Ord, Show)
+
+newtype LabelIdx = LabelIdx Word32 deriving (Eq, Ord, Show)

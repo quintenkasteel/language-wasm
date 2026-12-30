@@ -5,6 +5,9 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
 import Language.WebAssembly.AST
+import Language.WebAssembly.Numeric (numeric)
+import GHC.Float (castWord32ToFloat, castWord64ToDouble)
+import Data.Bits ((.&.))
 import Language.WebAssembly.Validate (ValidatedModule, toModule)
 import Numeric (showHex)
 
@@ -25,6 +28,8 @@ types tag ts = " (" <> T.unwords (tag : map value ts) <> ")"
   where
     value I32 = "i32"
     value I64 = "i64"
+    value F32 = "f32"
+    value F64 = "f64"
 
 signature :: Signature -> Text
 signature (Signature ps r) = types "param" ps <> types "result" (maybe [] pure r)
@@ -50,9 +55,32 @@ instruction op = case op of
   LocalTee (LocalIdx i) -> "local.tee " <> number i
   I32Const x -> "i32.const " <> number x
   I64Const x -> "i64.const " <> number x
-  I32Add -> "i32.add"
-  I32Sub -> "i32.sub"
-  I32Mul -> "i32.mul"
-  I64Add -> "i64.add"
-  I64Sub -> "i64.sub"
-  I64Mul -> "i64.mul"
+  F32Const x -> "f32.const " <> floating (castWord32ToFloat x) (toInteger x) 0x7fffff
+  F64Const x -> "f64.const " <> floating (castWord64ToDouble x) (toInteger x) 0xfffffffffffff
+  Nop -> "nop"
+  Unreachable -> "unreachable"
+  Return -> "return"
+  ReturnCall (FuncIdx i) -> "return_call " <> number i
+  Select -> "select"
+  Block t xs -> "block" <> result t <> nested xs <> "\n    end"
+  Loop t xs -> "loop" <> result t <> nested xs <> "\n    end"
+  If t xs ys -> "if" <> result t <> nested xs
+    <> (if null ys then "" else "\n    else" <> nested ys) <> "\n    end"
+  Br i -> "br " <> label i
+  BrIf i -> "br_if " <> label i
+  BrTable ls l -> "br_table " <> T.unwords (map label (ls ++ [l]))
+  _ -> case numeric op of
+    Just (_,name,_,_) -> name
+    Nothing -> error "unvalidated instruction"
+  where
+    label (LabelIdx n) = number n
+    result = types "result" . maybe [] pure
+    nested = foldMap (("\n      " <>) . T.replace "\n" "\n  " . instruction)
+
+floating :: (RealFloat a, Show a) => a -> Integer -> Integer -> Text
+floating x bits mask
+  | isNaN x = (if bits >= sign then "-" else "")
+    <> "nan:0x" <> T.pack (showHex (bits .&. mask) "")
+  | isInfinite x = if x < 0 then "-inf" else "inf"
+  | otherwise = number x
+  where sign = if mask == 0x7fffff then 0x80000000 else 0x8000000000000000

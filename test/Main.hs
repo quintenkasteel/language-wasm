@@ -5,6 +5,7 @@ import qualified Data.ByteString as B
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
 import Language.WebAssembly
+import Language.WebAssembly.Numeric (operators)
 import System.Environment (lookupEnv)
 import System.Process (callProcess)
 import Test.Hspec
@@ -35,6 +36,20 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "control frames" $ do
+    let bad ops e = buildModule [] [("f",Function (Signature [] Nothing) [] ops)]
+          `shouldBe` Left (At (FuncIdx 0) 0 e)
+    it "rejects bad label depths" $ bad [Br (LabelIdx 1)] (UnknownLabel (LabelIdx 1))
+    it "validates instructions after a branch" $
+      bad [Block Nothing [Unreachable,I32Const 0,I64Add]] (Inside 2 (Mismatch I64 I32))
+    it "keeps outer operands inaccessible" $
+      buildModule [] [("f",Function (Signature [] Nothing) [] [I32Const 1,Block Nothing [Drop]])]
+        `shouldBe` Left (At (FuncIdx 0) 1 (Inside 0 Underflow))
+    it "requires compatible table destinations" $
+      bad [Block (Just I32) [I32Const 0,BrTable [LabelIdx 1] (LabelIdx 0)]] (Inside 1 BadBranchTable)
+    it "accepts a polymorphic unreachable stack" $ do
+      _ <- checked (Module [] [Function (Signature [] (Just I32)) [] [Unreachable,I32Add]] [])
+      pure ()
   describe "validation" $ do
     let f = FuncIdx 0
         check ops = validate (Module [] [Function (Signature [] Nothing) [] ops] [])
@@ -95,6 +110,20 @@ main = hspec $ do
 integration :: IO ()
 integration = do
   let host = Import "host" "mix" (Signature [I32,I64] (Just I64))
+      x = LocalIdx 0
+      sumTo = Function (Signature [I32] (Just I32)) [I32]
+        [Block Nothing [Loop Nothing
+          [LocalGet x,I32Eqz,BrIf (LabelIdx 1),LocalGet local,LocalGet x,I32Add,LocalSet local,
+           LocalGet x,I32Const 1,I32Sub,LocalSet x,Br (LabelIdx 0)]],LocalGet local]
+      choice = Function (Signature [I32] (Just I32)) []
+        [LocalGet x,If (Just I32) [I32Const 9] [I32Const 5]]
+      scalar (op,_,name,args,r) = (name,Function (Signature args (Just r)) []
+        (zipWith (\i _ -> LocalGet (LocalIdx i)) [0..] args ++ [op]))
+      extras = [("sumTo",sumTo),("choose",choice),
+                ("nan",Function (Signature [] (Just F32)) [] [F32Const 0xffc01234]),
+                ("negZero",Function (Signature [] (Just F64)) [] [F64Const 0x8000000000000000]),
+                ("switch",Function (Signature [] (Just I32)) []
+                   [I32Const 99,I32Const 1,BrTable [LabelIdx 0] (LabelIdx 0)])] ++ map scalar operators
       local = LocalIdx 1
       mix = Function (Signature [I32] (Just I64)) [I32,I32,I64]
         [LocalGet (LocalIdx 0),LocalTee local,Drop,LocalGet local,I64Const (-65),Call (FuncIdx 0)]
@@ -108,5 +137,5 @@ integration = do
               exported "big" [] (Add (Const64 maxBound) (Sub (Mul (Const64 3) (Const64 4)) (Const64 11))),
               ("last",Function (Signature [] (Just I32)) [] [Call (FuncIdx 157)])]
              ++ many ++ [exported (T.pack (show n)) [] (Const64 n) | n <- constants]
-  m <- either (fail . show) pure (buildModule [host] defs)
+  m <- either (fail . show) pure (buildModule [host] (defs ++ extras))
   callProcess "node" ["test/runtime.mjs", T.unpack (renderWat m), show (B.unpack (encode m))]
