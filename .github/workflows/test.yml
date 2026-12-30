@@ -40,3 +40,5 @@ jobs:
           stack --system-ghc --no-install-ghc run wasm-example > add.wat
           diff -u test/golden/add.wat add.wat
           wasm-validate add.wasm
+      - name: Check Core 3.0 module validation corpus
+        run: bash scripts/conformance.sh

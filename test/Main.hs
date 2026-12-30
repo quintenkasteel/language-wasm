@@ -3,6 +3,8 @@ module Main where
 
 import qualified Data.ByteString as B
 import Data.Either (isLeft)
+import Control.Monad (when)
+import qualified Language.WebAssembly.Core as Core
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
 import Language.WebAssembly
@@ -39,6 +41,34 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "transformations" $ do
+    it "folds arithmetic modulo 2^32" $ property $ withMaxSuccess 1000 $
+      \a b -> let f xs = Module [] [Function (Signature [] (Just I32)) [] xs] []
+               in fmap toModule (validate (f [I32Const a,I32Const b,I32Sub]) >>= optimize)
+                   == Right (f [I32Const (a-b)])
+    it "preserves integer traps" $ do
+      let raw = Module [] [Function (Signature [] (Just I32)) [] [I32Const 1,I32Const 0,I32DivS]] []
+      fmap toModule (validate raw >>= optimize) `shouldBe` Right raw
+    it "rechecks user passes" $ (validate add >>= transform (const [])) `shouldSatisfy` isLeft
+    it "fuses locals and prunes nested unreachable code" $ do
+      let m ops = Module [] [Function (Signature [] (Just I32)) [I32] [Block (Just I32) ops]] []
+          i = LocalIdx 0
+      fmap toModule (validate (m [Nop,I32Const 42,LocalSet i,LocalGet i,Return,Nop]) >>= optimize)
+        `shouldBe` Right (m [I32Const 42,LocalTee i,Return])
+  reference <- runIO (lookupEnv "WASM_TOOLS")
+  when (reference == Just "1") $ describe "Core 3.0" $ do
+    it "preserves multivalue, memory64, multi-memory and exception sections" $ do
+      let wat = "(module (memory i64 1) (memory 2) (tag (param i32)) (func (result i32 i64) i32.const 0 i64.const 1))"
+      m <- Core.assemble Core.Wasm3 wat >>= either (fail . show) pure
+      printed <- Core.disassemble m >>= either (fail . show) pure
+      rebuilt <- Core.assemble Core.Wasm3 printed >>= either (fail . show) pure
+      Core.coreBytes rebuilt `shouldBe` Core.coreBytes m
+      Core.checkBinary Core.Wasm1 (Core.coreBytes m) >>= (`shouldSatisfy` isLeft)
+    it "preserves custom metadata and validates the augmented module" $ do
+      m <- checked add >>= Core.verifyNative Core.Wasm3 >>= either (fail . show) pure
+      n <- either (fail . show) pure (Core.appendCustom "canopy" "meta" m)
+      fmap (map Core.sectionId) (Core.sections n) `shouldBe` Right [1,3,7,10,0]
+      Core.checkBinary Core.Wasm3 (Core.coreBytes n) `shouldReturn` Right n
   describe "SIMD" $ do
     it "round trips all standard and relaxed operations" $ do
       Map.size V.byOpcode `shouldBe` 256
@@ -96,6 +126,7 @@ main = hspec $ do
     let header = B.pack [0,97,115,109,1,0,0,0]
         malformed bytes = it ("rejects " ++ show bytes) $
           decode (header <> B.pack bytes) `shouldSatisfy` isLeft
+    malformed [1,6,1,96,1,100,1,0]
     malformed [1,1,0,1,1,0]
     malformed [1,2,0,0]
     malformed [3,2,1,0]

@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Language.WebAssembly.Decode (decode, DecodeError (..)) where
 
-import Control.Monad (replicateM, unless, when)
+import Control.Monad (forM_, replicateM, unless, when)
 import Data.Binary.Get hiding (label)
 import Data.Bits (shiftL, testBit, (.&.))
 import qualified Data.ByteString as B
@@ -140,6 +140,11 @@ getModule = do
         _ -> ([],entries)
       types = Seq.fromList (explicit ++ [FuncType s | Right s <- rest])
   when (any (either (const True) (const False)) rest) (fail "multiple recursive groups")
+  -- Check even unreferenced signatures before normalising the type table.
+  forM_ (zip [length explicit ..] [s | Right s <- rest]) $ \(i,Signature ps r) ->
+    forM_ (ps ++ maybe [] pure r) $ \t -> case t of
+      Ref _ (TypeIdx n) | fromIntegral n > i -> fail "forward type outside recursive group"
+      _ -> pure ()
   let signature = do
         i <- u32
         case Seq.lookup (fromIntegral i) types of
@@ -183,14 +188,6 @@ getModule = do
     offset = expect 0 >> expect 65 >> (fromInteger <$> leb True 32) <* expect 11
     initializer = (getWord8 >>= \b -> case b of
       35 -> GlobalGet . GlobalIdx <$> u32
-      36 -> GlobalSet . GlobalIdx <$> u32
-      _ | b >= 40 && b <= 62 -> Access (toEnum (fromIntegral b - 40)) <$> (MemArg <$> u32 <*> u32)
-      63 -> expect 0 >> pure MemorySize
-      64 -> expect 0 >> pure MemoryGrow
-      252 -> u32 >>= \sub -> case sub of
-        10 -> expect 0 >> expect 0 >> pure MemoryCopy
-        11 -> expect 0 >> pure MemoryFill
-        _ -> fail "unsupported bulk instruction"
       65 -> I32Const . fromInteger <$> leb True 32
       66 -> I64Const . fromInteger <$> leb True 64
       67 -> F32Const <$> getWord32le
