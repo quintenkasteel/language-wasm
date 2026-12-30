@@ -1,6 +1,104 @@
 # Native Wasm versus equivalent JavaScript
 
+## Firefox diagnosis
+
+The older Firefox numbers below came from the Firefox build bundled
+with Playwright. They should not be used to predict stock browser
+performance. Use `FIREFOX_PATH` to run a stock executable with a fresh
+temporary profile. Only use the Playwright build to check functionality
+or reproduce the instrumented measurements. No settings in an existing
+profile are changed.
+
+### Separating the build from the driver
+
+The same page ran on the same host with the same Haskell-generated
+modules. These are medians in milliseconds per million state updates
+and per dot product of approximately 524,288 pairs. Lower is faster.
+
+| Firefox configuration | Scalar scan | SIMD scan | SIMD dot product |
+|---|---:|---:|---:|
+| Debian Firefox 153.5.1 ESR, defaults | 0.94 | 0.50 | 0.13 |
+| ESR, optimizing compiler disabled | 2.31 | 1.13 | 0.50 |
+| ESR, baseline compiler disabled | 0.94 | 0.38 | 0.13 |
+| Playwright Firefox 153.0, launched directly | 7.56 | 3.25 | 2.66 |
+| Same build, driven by Playwright | 7.00 | 2.88 | 2.78 |
+
+Disabling the baseline compiler in the bundled build failed with
+`no WebAssembly compiler available`. The same test succeeded on ESR.
+Launching the bundled binary directly retained the slowdown. The
+instrumented build was even slower than baseline-only ESR, so losing
+the optimizing compiler explains only part of the difference.
+
+The bundled Firefox 153.0 archive registers a Juggler frame actor
+before processing the automation flag. Its frame runtime constructs a
+Debugger and adds the page global as a debuggee. See
+`chrome/juggler/content/components/Juggler.js` and
+`chrome/juggler/content/content/Runtime.js` inside the build's
+`omni.ja`. Mozilla's [compiler selection code](https://github.com/mozilla-firefox/firefox/blob/main/js/src/wasm/WasmCompile.cpp)
+explains why debug instrumentation keeps Wasm in baseline code.
+This fits the observations. These builds also differ in patch level
+and build configuration. The experiment does not isolate a single
+patch or directly trace the tier of every call.
+
+### Reproduction
+
+Build both examples as described below. Set the path to the executable
+itself and use an ordinary, unmodified Firefox installation. The direct
+runner serves exactly one generated page on a random loopback port and
+deletes its temporary profile on exit.
+
+```sh
+export FIREFOX_PATH=/usr/lib/firefox-esr/firefox-esr
+node benchmark/tiers.cjs stock packaged playwright baseline optimized packaged-optimized node chromium
+node benchmark/updates.cjs --buffer
+```
+
+The two preference controls and packaged-optimized probe are diagnostic
+only. They disable one Wasm compiler in a disposable profile. Neither is
+a deployment recommendation. Use default settings for application timings.
+
+[Run medians](tiers.csv) cover three fresh launches per configuration.
+The failed packaged-optimized probe ran once and has no timing. The
+tier diagnostic warms the functions, rotates seven tasks through seven
+warmup and fourteen timed rounds, and checks outputs. It averages eight
+scans or sixteen dot products per sample. Use the separate buffer driver
+for JS comparisons because the mixed diagnostic has different call sites
+and JS tiering behavior. All timings were collected headless on a shared
+Linux worker. Timer precision, background activity and compiler tiering
+make small differences unreliable.
+
+### Buffered updates
+
+The new SIMD pass emits four consecutive states per store when the
+specialized step adds a constant. Each cell gives milliseconds per
+million states, using the median of three run medians with eight warmups
+and twenty measured samples per run. Each sample averages eight scans.
+The driver rotates the order, checks return values and verifies the
+entire final output buffer outside the timer. No callback runs per state.
+
+| Runtime | JS on Wasm memory | JS on own array | Scalar Wasm | SIMD Wasm |
+|---|---:|---:|---:|---:|
+| Node 24 | 1.172 | 1.156 | 0.458 | 0.161 |
+| Chromium 158 | 0.812 | 0.894 | 0.581 | 0.137 |
+| Firefox ESR 153 | 1.812 | 1.688 | 0.750 | 0.250 |
+
+### Synchronous callbacks on stock Firefox
+
+Run `node benchmark/updates.cjs` with the same environment. With one
+synchronous JS report per update, the fastest Wasm variant (tail calls)
+took 17 ms per million updates on ESR, compared with 37 ms for JS using
+the original closures and list and 5 ms for JS simplified to the same
+addition. These are medians of three run medians with six warmups and
+18 timed rounds. All variants check the callback count, order-sensitive
+hash and final state. The buffer test above omits the callback and its
+hashing work. It is suitable when the consumer can wait for the batch.
+Keep the synchronous API when intermediate effects are observable.
+
 ## One million Canopy updates
+
+Historical results from f9eaf00 follow. Firefox here and in the remaining
+tables refers to the Playwright build. The original buffered test had
+three implementations and no vectorized scan.
 
 Run `stack run canopy-example > canopy.wat` first. The two commands
 below measure different delivery contracts. Times in [updates.csv](updates.csv)

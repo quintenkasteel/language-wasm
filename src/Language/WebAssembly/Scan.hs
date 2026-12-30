@@ -1,0 +1,72 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | Canonical checked scan and a conservative SIMD rewrite. The three
+-- parameters are state, signed count and unsigned byte offset.
+module Language.WebAssembly.Scan (scanPrefix, vectorizeScans) where
+
+import Data.Bits (shiftR)
+import Data.Int (Int32)
+import qualified Data.Sequence as Seq
+import Language.WebAssembly.AST
+
+state, count, ptr :: LocalIdx
+state = LocalIdx 0
+count = LocalIdx 1
+ptr = LocalIdx 2
+
+scanPrefix :: [Instruction]
+scanPrefix =
+  [ LocalGet count, I32Const 0, I32LeS
+  , If Nothing [LocalGet state,Return] []
+  -- Widen before checking the entire slice so neither sum nor product wraps.
+  , LocalGet ptr, I64ExtendI32U, LocalGet count, I64ExtendI32U
+  , I64Const 4, I64Mul, I64Add
+  , MemorySize, I64ExtendI32U, I64Const 65536, I64Mul
+  , I64GtU, If Nothing [Unreachable] []
+  ]
+
+vectorizeScans :: Module -> Module
+vectorizeScans (ModuleWith r imports fs exports) =
+  ModuleWith r imports (map change fs) exports
+  where
+    defs = Seq.fromList fs
+    change (Function sig [] body)
+      | sig == FunctionType [I32,I32,I32] [I32]
+      , (prefix,[loop@(Loop Nothing ops),LocalGet result]) <- splitAt (length scanPrefix) body
+      , prefix == scanPrefix, result == state
+      , LocalGet _ : LocalGet _ : Call i@(FuncIdx k) : _ <- ops
+      , ops == scalar i
+      , Just (Function (FunctionType [I32] [I32]) [] [LocalGet arg,I32Const delta,I32Add])
+          <- Seq.lookup (fromIntegral k - length imports) defs
+      , arg == LocalIdx 0 =
+          Function sig [V128] (prefix ++ vectorPart delta ++
+            [LocalGet count, If Nothing [loop] [], LocalGet state])
+    change f = f
+    scalar i =
+      [ LocalGet ptr, LocalGet state, Call i, LocalTee state, Access Store32 (MemArg 2 0)
+      , LocalGet ptr, I32Const 4, I32Add, LocalSet ptr
+      , LocalGet count, I32Const 1, I32Sub, LocalTee count, BrIf (LabelIdx 0)
+      ]
+
+-- Seed [x-3d, x-2d, x-d, x]. Advance by 4d before each store.
+-- Only the proven pure step is replaced. The prefix guarantees
+-- every 16-byte store is in bounds, including unaligned destinations.
+vectorPart :: Int32 -> [Instruction]
+vectorPart delta =
+  [ LocalGet count, I32Const 4, I32GeU
+  , If Nothing
+      [ LocalGet state, Simd "i32x4.splat" Nothing []
+      , constant [-3*delta,-2*delta,-delta,0], add, LocalSet lanes
+      , Loop Nothing
+          [ LocalGet ptr, LocalGet lanes, constant (replicate 4 (4*delta)), add
+          , LocalTee lanes, Simd "v128.store" (Just (MemArg 2 0)) []
+          , LocalGet ptr, I32Const 16, I32Add, LocalSet ptr
+          , LocalGet count, I32Const 4, I32Sub, LocalTee count
+          , I32Const 4, I32GeU, BrIf (LabelIdx 0)
+          ]
+      , LocalGet lanes, Simd "i32x4.extract_lane" Nothing [3], LocalSet state
+      ] []
+  ]
+  where
+    lanes = LocalIdx 3
+    add = Simd "i32x4.add" Nothing []
+    constant xs = Simd "v128.const" Nothing [fromIntegral (shiftR x n) | x<-xs, n<-[0,8,16,24]]

@@ -44,21 +44,41 @@ for (const variant of ['tail', 'loop', 'inline']) {
   console.log(variant, 'preserved batch results, callback order and exception timing')
 }
 
-const { instance } = await WebAssembly.instantiate(readFileSync('canopy-scan.wasm'))
-const { scan, memory } = instance.exports
-const data = new Int32Array(memory.buffer)
-data.fill(-1)
-assert.equal(scan(7, 0, -1), 7)
-assert.equal(scan(7, -1, 0), 7)
-for (const [n, ptr] of [[2, data.byteLength - 4], [1, -2], [0x40000000, 0]]) {
-  assert.throws(() => scan(0, n, ptr), WebAssembly.RuntimeError)
+for (const variant of ['scan', 'vector']) {
+  const { instance } = await WebAssembly.instantiate(readFileSync('canopy-' + variant + '.wasm'))
+  const { scan, memory } = instance.exports
+  const data = new Int32Array(memory.buffer)
+  data.fill(-1)
+  assert.equal(scan(7, 0, -1), 7)
+  assert.equal(scan(7, -1, 0), 7)
+  for (const [n, ptr] of [[2, data.byteLength - 4], [1, -2], [0x40000000, 0]]) {
+    assert.throws(() => scan(0, n, ptr), WebAssembly.RuntimeError)
+  }
+  assert.ok(data.every(x => x === -1))
+  assert.equal(scan(0, 1, data.byteLength - 4), 12)
+  assert.equal(data.at(-1), 12)
+  const seed = 2147483640
+  assert.equal(scan(seed, 1000000, 4), (seed + 12000000) | 0)
+  assert.equal(data[0], -1)
+  for (let i = 1; i <= 1000000; i++) assert.equal(data[i], (seed + 12 * i) | 0)
+  assert.equal(data[1000001], -1)
+  const bytes = new Uint8Array(memory.buffer, 0, 256)
+  const view = new DataView(memory.buffer)
+  for (const x of [2147483647, -2147483648, -1, 0]) {
+    for (let n = 0; n <= 33; ++n) {
+      for (const ptr of [1, 2, 4, 16]) {
+        bytes.fill(0x55)
+        assert.equal(scan(x, n, ptr), (x + 12 * n) | 0)
+        for (let i = 0; i < n; ++i) {
+          assert.equal(view.getInt32(ptr + i * 4, true), (x + 12 * (i + 1)) | 0)
+        }
+        assert.equal(bytes[ptr - 1], 0x55)
+        assert.equal(bytes[ptr + 4 * n], 0x55)
+      }
+    }
+  }
+  assert.throws(() => scan(0, 4, data.byteLength - 15), WebAssembly.RuntimeError)
+  assert.equal(scan(0, 4, data.byteLength - 16), 48)
+  assert.deepEqual([...data.slice(-4)], [12, 24, 36, 48])
+  console.log(variant, 'preserved all states, tails, unaligned writes and bounds')
 }
-assert.ok(data.every(x => x === -1))
-assert.equal(scan(0, 1, data.byteLength - 4), 12)
-assert.equal(data.at(-1), 12)
-const seed = 2147483640
-assert.equal(scan(seed, 1000000, 4), (seed + 12000000) | 0)
-assert.equal(data[0], -1)
-for (let i = 1; i <= 1000000; i++) assert.equal(data[i], (seed + 12 * i) | 0)
-assert.equal(data[1000001], -1)
-console.log('Buffered updates preserved all states and rejected invalid ranges')

@@ -148,6 +148,14 @@ byte offset and writes each new state into memory 0. The whole output
 range is checked before invoking the first step. A trap in the step may
 leave a written prefix. See [the Canopy example](canopy/Main.hs).
 
+For SIMD targets, insert `VectorizeScans` after `SpecializeGC` and
+`FoldIntegers`, before `InlineSmall`. The pass recognizes the checked
+`scanI32` loop when the step reduces to a pure wrapping addition by
+a constant. It writes four successive states per store and runs the
+original loop for up to three remaining states. Calls with side effects,
+unknown steps and other loop shapes stay scalar. See the pass order in
+[canopy/Main.hs](canopy/Main.hs) and [measurements](benchmark/README.md#buffered-updates).
+
 For performance experiments, pass `TailLoops` and `InlineSmall` in that
 order to `compileWith` after specialization. The first converts direct
 self tail calls in procedures without extra locals to loop branches.
@@ -159,6 +167,8 @@ See [batch timings](benchmark/README.md#one-million-canopy-updates).
 
 Run `stack run canopy-example > canopy.wat`, `stack run wasm-benchmark`
 and `node benchmark/run.cjs` with the Playwright browsers installed.
+For Firefox timings set `FIREFOX_PATH` to a stock executable. The bundled
+automation build can severely distort Wasm performance.
 Set `NODE_ONLY=1` to use Node alone. The driver alternates execution order,
 checks outputs, and reports samples in milliseconds. See
 [benchmark results](benchmark/README.md) for the methodology and results.

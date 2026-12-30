@@ -70,11 +70,14 @@ async function measure(modules) {
 
 // This separate API has no synchronous reports. Compare identical writes
 // to the same shared view and check every element outside the timing.
-async function buffered(bytes) {
+async function buffered({bytes, simd}) {
   const { instance } = await WebAssembly.instantiate(Uint8Array.from(bytes))
   const { memory, scan } = instance.exports
+  const { instance: vector } = await WebAssembly.instantiate(Uint8Array.from(simd))
+  const vectorScan = vector.exports.scan
   const n = 1000000
   const data = new Int32Array(memory.buffer, 0, n)
+  const lanes = new Int32Array(vector.exports.memory.buffer, 0, n)
   const owned = new Int32Array(n)
   function js(x, count, output) {
     for (let i = 0; i < count; i++) {
@@ -83,17 +86,19 @@ async function buffered(bytes) {
     }
     return x
   }
-  const times = { js: [], owned: [], scan: [] }
+  const times = { js: [], owned: [], scan: [], vector: [] }
   const keys = Object.keys(times)
-  for (let r = -6; r < 18; r++) {
+  for (let r = -8; r < 20; r++) {
     for (let j = 0; j < keys.length; j++) {
-      const key = keys[(r + j + 6) % keys.length]
-      const output = key === 'owned' ? owned : data
+      const key = keys[(r + j + 8) % keys.length]
+      const output = key === 'owned' ? owned : key === 'vector' ? lanes : data
       const seed = (2147483640 + r) | 0
       output.fill(0)
       let x = seed
       const start = performance.now()
-      if (key === 'scan') {
+      if (key === 'vector') {
+        for (let i = 0; i < 8; i++) x = vectorScan(x, n, 0)
+      } else if (key === 'scan') {
         for (let i = 0; i < 8; i++) x = scan(x, n, 0)
       } else {
         for (let i = 0; i < 8; i++) x = js(x, n, output)
@@ -117,11 +122,18 @@ async function main() {
   }
   const useBuffer = process.argv.includes('--buffer')
   const bench = useBuffer ? buffered : measure
-  const input = useBuffer ? Array.from(fs.readFileSync('canopy-scan.wasm')) : modules
+  const input = useBuffer ? {
+    bytes: Array.from(fs.readFileSync('canopy-scan.wasm')),
+    simd: Array.from(fs.readFileSync('canopy-vector.wasm'))
+  } : modules
   const results = { ['Node ' + process.version]: await bench(input) }
   if (!process.env.NODE_ONLY) {
     const { chromium, firefox } = require('playwright')
     for (const engine of [chromium, firefox]) {
+      if (engine === firefox) {
+        await require('./firefox.cjs').measureFirefox(results, bench, input)
+        continue
+      }
       const opts = { headless: true }
       if (engine === chromium && process.env.CHROMIUM_PATH) opts.executablePath = process.env.CHROMIUM_PATH
       const browser = await engine.launch(opts)

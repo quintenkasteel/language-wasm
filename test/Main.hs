@@ -94,6 +94,30 @@ main = hspec $ do
       let body = [C.Scope "outer" Nothing [C.Get "x",C.Choose Nothing [C.Jump "outer"] []], C.Get "x"]
       out <- either (fail . show) pure (C.compile (program [fn "main" body]))
       C.wat out `shouldSatisfy` T.isInfixOf "br 1"
+  describe "SIMD scan recognition" $ do
+    let program body = C.Program emptyResources{memory=Just (Limits 1 Nothing)} []
+          [C.Procedure "step" [("x",I32)] (Just I32) [] body, C.scanI32 "scan" "step"]
+          [("scan","scan")] [ExportMemory "memory"]
+        addStep n = [C.Get "x", C.Emit (I32Const n), C.Emit I32Add]
+        generate body = C.compileWith [VectorizeScans] (program body)
+    it "vectorizes pure wrapping additions and preserves binary and text round trips" $ do
+      let verify n = do
+            out <- either (fail . show) pure (generate (addStep n))
+            C.wat out `shouldSatisfy` T.isInfixOf "v128.store"
+            decode (C.wasm out) `shouldBe` Right (toModule (C.validated out))
+            parseWat (C.wat out) `shouldBe` Right (toModule (C.validated out))
+      mapM_ verify [0,1,-1,minBound,maxBound]
+    integrationMode <- runIO (lookupEnv "WASM_INTEGRATION")
+    when (integrationMode == Just "1") $ it "matches signed JS arithmetic across all vector tails and offsets" $ do
+      let verify n = do
+            out <- either (fail . show) pure (generate (addStep n))
+            callProcess "node" ["test/scan.mjs", show (B.unpack (C.wasm out)), show n]
+      mapM_ verify [0,1,-1,minBound,maxBound,-334455]
+    it "retains scalar calls when the target can trap or has observable effects" $ do
+      let cases = [[C.Get "x",C.Emit (I32Const 0),C.Emit I32DivS],
+                   [C.Emit MemorySize,C.Emit Drop] ++ addStep 12,
+                   [C.Get "x",C.Emit (I32Const 2),C.Emit I32Mul]]
+      mapM_ (\body -> fmap C.wasm (generate body) `shouldBe` fmap C.wasm (C.compile (program body))) cases
   describe "call optimizations" $ do
     let x = LocalIdx 0
         y = LocalIdx 1

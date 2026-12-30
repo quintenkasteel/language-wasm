@@ -185,6 +185,10 @@ async function main() {
   const params = { binary, abi, bridge, packed, canopy, baseline, dot, previousBridge }
   const result = { ['Node ' + process.version]: await measure(params) }
   for (const engine of process.env.NODE_ONLY ? [] : [chromium, firefox]) {
+    if (engine === firefox) {
+      await require('./firefox.cjs').measureFirefox(result, measure, params)
+      continue
+    }
     const opts = {headless:true}
     if (engine === chromium && process.env.CHROMIUM_PATH) opts.executablePath = process.env.CHROMIUM_PATH
     const browser = await engine.launch(opts)

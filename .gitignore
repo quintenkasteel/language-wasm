@@ -16,3 +16,4 @@ canopy-tail.wasm
 canopy-loop.wasm
 canopy-inline.wasm
 canopy-scan.wasm
+canopy-vector.wasm

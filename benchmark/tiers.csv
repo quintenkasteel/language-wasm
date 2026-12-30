@@ -1,0 +1,238 @@
+suite,run,mode,workload,median_ms
+tiers,1,stock,js,1.875
+tiers,1,stock,shared,2.0625
+tiers,1,stock,scalar,0.9375
+tiers,1,stock,simd,0.625
+tiers,1,stock,jsDot,1.09375
+tiers,1,stock,scalarDot,0.75
+tiers,1,stock,simdDot,0.125
+tiers,1,packaged,js,1.25
+tiers,1,packaged,shared,1.625
+tiers,1,packaged,scalar,6.6875
+tiers,1,packaged,simd,2.75
+tiers,1,packaged,jsDot,0.75
+tiers,1,packaged,scalarDot,3.84375
+tiers,1,packaged,simdDot,2.28125
+tiers,1,playwright,js,1.5625
+tiers,1,playwright,shared,1.5
+tiers,1,playwright,scalar,7.0
+tiers,1,playwright,simd,2.875
+tiers,1,playwright,jsDot,0.75
+tiers,1,playwright,scalarDot,4.59375
+tiers,1,playwright,simdDot,2.78125
+tiers,1,baseline,js,1.625
+tiers,1,baseline,shared,1.8125
+tiers,1,baseline,scalar,2.3125
+tiers,1,baseline,simd,1.125
+tiers,1,baseline,jsDot,0.625
+tiers,1,baseline,scalarDot,1.28125
+tiers,1,baseline,simdDot,0.5
+tiers,1,optimized,js,1.6875
+tiers,1,optimized,shared,1.625
+tiers,1,optimized,scalar,0.625
+tiers,1,optimized,simd,0.25
+tiers,1,optimized,jsDot,0.53125
+tiers,1,optimized,scalarDot,0.5
+tiers,1,optimized,simdDot,0.125
+tiers,1,node,js,0.814226
+tiers,1,node,shared,0.857797
+tiers,1,node,scalar,0.620657
+tiers,1,node,simd,0.323293
+tiers,1,node,jsDot,4.86734
+tiers,1,node,scalarDot,0.585752
+tiers,1,node,simdDot,0.081375
+tiers,1,chromium,js,7.65
+tiers,1,chromium,shared,6.8
+tiers,1,chromium,scalar,0.6375
+tiers,1,chromium,simd,0.15
+tiers,1,chromium,jsDot,0.54375
+tiers,1,chromium,scalarDot,0.55625
+tiers,1,chromium,simdDot,0.096875
+tiers,2,chromium,js,6.79375
+tiers,2,chromium,shared,7.175
+tiers,2,chromium,scalar,0.65625
+tiers,2,chromium,simd,0.14375
+tiers,2,chromium,jsDot,0.590625
+tiers,2,chromium,scalarDot,0.5125
+tiers,2,chromium,simdDot,0.115625
+tiers,2,node,js,0.910926
+tiers,2,node,shared,0.895058
+tiers,2,node,scalar,0.663752
+tiers,2,node,simd,0.228364
+tiers,2,node,jsDot,4.499235
+tiers,2,node,scalarDot,0.628764
+tiers,2,node,simdDot,0.090662
+tiers,2,optimized,js,2.25
+tiers,2,optimized,shared,2.125
+tiers,2,optimized,scalar,0.9375
+tiers,2,optimized,simd,0.375
+tiers,2,optimized,jsDot,0.9375
+tiers,2,optimized,scalarDot,0.6875
+tiers,2,optimized,simdDot,0.15625
+tiers,2,baseline,js,1.75
+tiers,2,baseline,shared,2.0625
+tiers,2,baseline,scalar,2.625
+tiers,2,baseline,simd,1.5
+tiers,2,baseline,jsDot,0.5625
+tiers,2,baseline,scalarDot,1.1875
+tiers,2,baseline,simdDot,0.65625
+tiers,2,playwright,js,1.75
+tiers,2,playwright,shared,2.4375
+tiers,2,playwright,scalar,9.75
+tiers,2,playwright,simd,4.0625
+tiers,2,playwright,jsDot,0.96875
+tiers,2,playwright,scalarDot,5.8125
+tiers,2,playwright,simdDot,3.5
+tiers,2,packaged,js,2.375
+tiers,2,packaged,shared,1.875
+tiers,2,packaged,scalar,11.1875
+tiers,2,packaged,simd,4.9375
+tiers,2,packaged,jsDot,0.9375
+tiers,2,packaged,scalarDot,5.9375
+tiers,2,packaged,simdDot,3.40625
+tiers,2,stock,js,3.1875
+tiers,2,stock,shared,2.375
+tiers,2,stock,scalar,1.1875
+tiers,2,stock,simd,0.5
+tiers,2,stock,jsDot,1.03125
+tiers,2,stock,scalarDot,0.78125
+tiers,2,stock,simdDot,0.15625
+tiers,3,baseline,js,1.6875
+tiers,3,baseline,shared,1.5
+tiers,3,baseline,scalar,2.1875
+tiers,3,baseline,simd,0.875
+tiers,3,baseline,jsDot,0.5625
+tiers,3,baseline,scalarDot,1.0625
+tiers,3,baseline,simdDot,0.46875
+tiers,3,stock,js,1.4375
+tiers,3,stock,shared,1.5
+tiers,3,stock,scalar,0.6875
+tiers,3,stock,simd,0.25
+tiers,3,stock,jsDot,0.46875
+tiers,3,stock,scalarDot,0.5
+tiers,3,stock,simdDot,0.09375
+tiers,3,chromium,js,6.86875
+tiers,3,chromium,shared,6.4625
+tiers,3,chromium,scalar,0.525
+tiers,3,chromium,simd,0.1
+tiers,3,chromium,jsDot,0.571875
+tiers,3,chromium,scalarDot,0.475
+tiers,3,chromium,simdDot,0.084375
+tiers,3,packaged,js,1.6875
+tiers,3,packaged,shared,1.75
+tiers,3,packaged,scalar,7.5625
+tiers,3,packaged,simd,3.25
+tiers,3,packaged,jsDot,0.6875
+tiers,3,packaged,scalarDot,4.3125
+tiers,3,packaged,simdDot,2.65625
+tiers,3,optimized,js,3.3125
+tiers,3,optimized,shared,2.5625
+tiers,3,optimized,scalar,1.25
+tiers,3,optimized,simd,0.5
+tiers,3,optimized,jsDot,0.875
+tiers,3,optimized,scalarDot,0.75
+tiers,3,optimized,simdDot,0.125
+tiers,3,node,js,0.928179
+tiers,3,node,shared,1.115567
+tiers,3,node,scalar,0.619793
+tiers,3,node,simd,0.239089
+tiers,3,node,jsDot,4.083535
+tiers,3,node,scalarDot,0.524919
+tiers,3,node,simdDot,0.086121
+tiers,3,playwright,js,1.4375
+tiers,3,playwright,shared,1.5625
+tiers,3,playwright,scalar,6.6875
+tiers,3,playwright,simd,2.875
+tiers,3,playwright,jsDot,0.6875
+tiers,3,playwright,scalarDot,3.8125
+tiers,3,playwright,simdDot,2.28125
+buffer,1,Node v24.24.0,js,1.365828
+buffer,1,Node v24.24.0,owned,1.16558
+buffer,1,Node v24.24.0,scan,0.503204
+buffer,1,Node v24.24.0,vector,0.189839
+buffer,1,chromium 158.0.8127.0,js,0.75625
+buffer,1,chromium 158.0.8127.0,owned,0.89375
+buffer,1,chromium 158.0.8127.0,scan,0.58125
+buffer,1,chromium 158.0.8127.0,vector,0.1125
+buffer,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,js,1.5
+buffer,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,owned,1.6875
+buffer,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,scan,0.625
+buffer,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,vector,0.25
+buffer,2,Node v24.24.0,js,1.1648
+buffer,2,Node v24.24.0,owned,1.15592
+buffer,2,Node v24.24.0,scan,0.457529
+buffer,2,Node v24.24.0,vector,0.160968
+buffer,2,chromium 158.0.8127.0,js,0.8125
+buffer,2,chromium 158.0.8127.0,owned,0.84375
+buffer,2,chromium 158.0.8127.0,scan,0.5625
+buffer,2,chromium 158.0.8127.0,vector,0.1375
+buffer,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,js,2.3125
+buffer,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,owned,2.0
+buffer,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,scan,0.9375
+buffer,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,vector,0.5
+buffer,3,Node v24.24.0,js,1.17159
+buffer,3,Node v24.24.0,owned,1.083641
+buffer,3,Node v24.24.0,scan,0.434902
+buffer,3,Node v24.24.0,vector,0.148964
+buffer,3,chromium 158.0.8127.0,js,1.0625
+buffer,3,chromium 158.0.8127.0,owned,0.95
+buffer,3,chromium 158.0.8127.0,scan,0.68125
+buffer,3,chromium 158.0.8127.0,vector,0.15625
+buffer,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,js,1.8125
+buffer,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,owned,1.625
+buffer,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,scan,0.75
+buffer,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,vector,0.25
+callback,1,Node v24.24.0,js,9.860023
+callback,1,Node v24.24.0,simplified,7.36962
+callback,1,Node v24.24.0,single,16.072432
+callback,1,Node v24.24.0,tail,16.871349
+callback,1,Node v24.24.0,loop,15.784363
+callback,1,Node v24.24.0,inline,14.79239
+callback,1,chromium 158.0.8127.0,js,33.0
+callback,1,chromium 158.0.8127.0,simplified,22.9
+callback,1,chromium 158.0.8127.0,single,43.0
+callback,1,chromium 158.0.8127.0,tail,36.95
+callback,1,chromium 158.0.8127.0,loop,44.55
+callback,1,chromium 158.0.8127.0,inline,39.75
+callback,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,js,65.5
+callback,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,simplified,5.5
+callback,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,single,30.5
+callback,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,tail,24.5
+callback,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,loop,20.5
+callback,1,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,inline,18.5
+callback,2,Node v24.24.0,js,11.998986
+callback,2,Node v24.24.0,simplified,8.673406
+callback,2,Node v24.24.0,single,16.355494
+callback,2,Node v24.24.0,tail,18.685693
+callback,2,Node v24.24.0,loop,19.556215
+callback,2,Node v24.24.0,inline,16.595056
+callback,2,chromium 158.0.8127.0,js,32.9
+callback,2,chromium 158.0.8127.0,simplified,26.4
+callback,2,chromium 158.0.8127.0,single,48.15
+callback,2,chromium 158.0.8127.0,tail,41.6
+callback,2,chromium 158.0.8127.0,loop,37.5
+callback,2,chromium 158.0.8127.0,inline,44.5
+callback,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,js,31.0
+callback,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,simplified,4.0
+callback,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,single,23.0
+callback,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,tail,17.0
+callback,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,loop,17.5
+callback,2,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,inline,18.0
+callback,3,Node v24.24.0,js,9.988907
+callback,3,Node v24.24.0,simplified,8.281787
+callback,3,Node v24.24.0,single,16.066221
+callback,3,Node v24.24.0,tail,15.243344
+callback,3,Node v24.24.0,loop,14.909044
+callback,3,Node v24.24.0,inline,14.622945
+callback,3,chromium 158.0.8127.0,js,35.5
+callback,3,chromium 158.0.8127.0,simplified,22.7
+callback,3,chromium 158.0.8127.0,single,43.1
+callback,3,chromium 158.0.8127.0,tail,43.5
+callback,3,chromium 158.0.8127.0,loop,38.35
+callback,3,chromium 158.0.8127.0,inline,44.2
+callback,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,js,37.0
+callback,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,simplified,5.0
+callback,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,single,21.0
+callback,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,tail,16.5
+callback,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,loop,17.5
+callback,3,Firefox direct Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0,inline,20.5

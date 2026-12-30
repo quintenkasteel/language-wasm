@@ -36,6 +36,8 @@ main = do
         }
   scan <- either (fail . show) pure (compileWith (base ++ [InlineSmall,FuseLocals]) buffered)
   B.writeFile "canopy-scan.wasm" (wasm scan)
+  vector <- either (fail . show) pure (compileWith (base ++ [VectorizeScans,InlineSmall,FuseLocals]) buffered)
+  B.writeFile "canopy-vector.wasm" (wasm vector)
 
 program :: Program
 program = example True

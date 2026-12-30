@@ -16,6 +16,7 @@ import Language.WebAssembly.AST
 import Language.WebAssembly.Binary (encodeNamed)
 import Language.WebAssembly.Optimize (Pass (..), optimizeWith)
 import Language.WebAssembly.Pretty (renderWat)
+import Language.WebAssembly.Scan (scanPrefix)
 import Language.WebAssembly.Validate
 
 data SourceSpan = SourceSpan FilePath Int Int Int Int deriving (Eq,Show)
@@ -156,17 +157,11 @@ iterateI32 name update = Procedure name [("state",I32),("count",I32)] (Just I32)
 -- The caller owns the slice. An update that traps can leave a written prefix.
 scanI32 :: Text -> Text -> Procedure
 scanI32 name update = Procedure name [("state",I32),("count",I32),("ptr",I32)] (Just I32) []
-  [ Get "count", Emit (I32Const 0), Emit I32LeS
-  , Choose Nothing [Get "state", Emit Return] []
-  -- Widen before calculating ptr + 4*count to reject wrapping ranges.
-  , Get "ptr", Emit I64ExtendI32U, Get "count", Emit I64ExtendI32U
-  , Emit (I64Const 4), Emit I64Mul, Emit I64Add
-  , Emit MemorySize, Emit I64ExtendI32U, Emit (I64Const 65536), Emit I64Mul
-  , Emit I64GtU, Choose Nothing [Emit Unreachable] []
-  , Repeat "next" Nothing
+  (map Emit scanPrefix ++
+  [ Repeat "next" Nothing
       [ Get "ptr", Get "state", Invoke update, Tee "state", Emit (Access Store32 (MemArg 2 0))
       , Get "ptr", Emit (I32Const 4), Emit I32Add, Set "ptr"
       , Get "count", Emit (I32Const 1), Emit I32Sub, Tee "count", JumpIf "next"
       ]
   , Get "state"
-  ]
+  ])

@@ -60,7 +60,7 @@ jobs:
           wasm-tools parse canopy.wat -o rebuilt.wasm
           wasm-tools validate --features=-all,wasm3 rebuilt.wasm
           wasm-tools validate --features=-all,wasm3 canopy-baseline.wasm
-          for variant in tail loop inline scan; do
+          for variant in tail loop inline scan vector; do
             wasm-tools validate --features=-all,wasm3 "canopy-$variant.wasm"
           done
           node canopy/run.mjs
@@ -71,3 +71,4 @@ jobs:
           NODE_ONLY=1 node benchmark/run.cjs
           NODE_ONLY=1 node benchmark/updates.cjs
           NODE_ONLY=1 node benchmark/updates.cjs --buffer
+          node benchmark/tiers.cjs node
