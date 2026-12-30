@@ -1,0 +1,311 @@
+{-# LANGUAGE OverloadedStrings #-}
+module Language.WebAssembly.Parser (parseWat, parseWatBytes, parseWatString, WatError (..)) where
+
+import Control.Monad (unless, when)
+import Data.Bits (shiftL)
+import qualified Data.ByteString as B
+import Data.Char (digitToInt, isDigit)
+import Data.List (stripPrefix)
+import qualified Data.Map.Strict as M
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as UTF8
+import Data.Word (Word32)
+import GHC.Float (castFloatToWord32, castDoubleToWord64)
+import Language.WebAssembly.AST
+import Language.WebAssembly.Numeric (byName, accessInfo)
+import Text.Parsec hiding (State, count, label, labels, tab)
+import Text.Parsec.String (Parser)
+import Text.Read (readMaybe)
+
+data WatError = SyntaxError String | ResolveError String deriving (Eq, Show)
+data Node = A String | Q B.ByteString | L [Node] deriving (Eq, Show)
+type Result = Either String
+type Names = M.Map String Word32
+
+parseWatBytes :: B.ByteString -> Either WatError Module
+parseWatBytes = either (const (Left (SyntaxError "invalid UTF-8"))) parseWat . UTF8.decodeUtf8'
+
+parseWat :: Text -> Either WatError Module
+parseWat = parseWatString . T.unpack
+
+parseWatString :: String -> Either WatError Module
+parseWatString input
+  | length input > 4194304 = Left (SyntaxError "input exceeds 4M characters")
+  | otherwise = case parse (spacesAndComments *> node 0 <* eof) "module.wat" input of
+      Left err -> Left (SyntaxError (show err))
+      Right tree -> either (Left . ResolveError) Right (resolve tree)
+
+spacesAndComments :: Parser ()
+spacesAndComments = skipMany (skipMany1 space <|> line <|> block)
+  where
+    line = try (string ";;") >> skipMany (noneOf "\n")
+    block = try (string "(;") >> manyTill (block <|> (anyChar >> pure ())) (try (string ";)")) >> pure ()
+
+node :: Int -> Parser Node
+node depth
+  | depth > 256 = fail "nesting limit"
+  | otherwise = (list <|> literal <|> atom) <* spacesAndComments
+  where
+    list = L <$> between (char '(' *> spacesAndComments) (char ')') (many (node (depth+1)))
+    atom = A <$> many1 (noneOf "()\"; \t\r\n")
+    literal = Q . B.concat <$> between (char '"') (char '"') (many byte)
+    byte = (char '\\' *> escaped) <|> (UTF8.encodeUtf8 . T.singleton <$> noneOf "\\\"\r\n")
+    escaped = (B.singleton . fromIntegral . fromEnum <$> choice
+      [char 'n' >> pure '\n',char 'r' >> pure '\r',char 't' >> pure '\t',oneOf "\\\"'"])
+      <|> do
+        h <- digitToInt <$> hexDigit
+        l <- digitToInt <$> hexDigit
+        pure (B.singleton (fromIntegral (16*h+l)))
+
+name :: B.ByteString -> Result Text
+name = either (const (Left "invalid UTF-8 name")) Right . UTF8.decodeUtf8'
+
+nat :: String -> Result Word32
+nat s = case readMaybe s :: Maybe Integer of
+  Just n | n >= 0 && n <= 4294967295 -> Right (fromInteger n)
+  _ -> Left ("bad index " ++ s)
+
+index :: Names -> String -> Result Word32
+index names s@('$':_) = maybe (Left ("unknown identifier " ++ s)) Right (M.lookup s names)
+index _ s = nat s
+
+identifier :: [Node] -> (Maybe String,[Node])
+identifier (A s@('$':_:_):xs) = (Just s,xs)
+identifier xs = (Nothing,xs)
+
+bindings :: [Maybe String] -> Result Names
+bindings ids = do
+  let pairs = [(s,i) | (Just s,i) <- zip ids [0..]]
+      env = M.fromList pairs
+  unless (M.size env == length pairs) (Left "duplicate identifier")
+  pure env
+
+value :: Node -> Result ValueType
+value (A "i32") = Right I32
+value (A "i64") = Right I64
+value (A "f32") = Right F32
+value (A "f64") = Right F64
+value x = Left ("invalid value type " ++ show x)
+
+field :: [String] -> Node -> Bool
+field tags (L (A tag:_)) = tag `elem` tags
+field _ _ = False
+
+declarations :: String -> [Node] -> Result [(Maybe String,ValueType)]
+declarations tag ns = concat <$> mapM decl [xs | L (A k:xs) <- ns,k == tag]
+  where
+    decl xs = do
+      let (key,ts) = identifier xs
+      when (key /= Nothing && length ts /= 1) (Left "expected one named variable")
+      mapM (\x -> (,) key <$> value x) ts
+
+signature :: [Node] -> Result Signature
+signature ns = do
+  ps <- declarations "param" ns
+  rs <- declarations "result" ns
+  case rs of
+    [] -> pure (Signature (map snd ps) Nothing)
+    [(Nothing,t)] -> pure (Signature (map snd ps) (Just t))
+    _ -> Left "expected zero or one result"
+
+resolve :: Node -> Result Module
+resolve (L (A "module":nodes)) = do
+  let (_,fields) = identifier nodes
+      is = [xs | L (A "import":xs) <- fields]
+      fs = [xs | L (A "func":xs) <- fields]
+      named = [fst (identifier xs) | [_,_,L (A "func":xs)] <- is] ++ map (fst . identifier) fs
+      find tag = [xs | L (A k:xs) <- fields, k == tag]
+  unless (all (field ["import","func","table","memory","global","export","start","elem","data"]) fields)
+    (Left "unsupported module field")
+  when (any (field ["import"]) (dropWhile (not . field ["func"]) fields)) (Left "import after function")
+  env <- bindings named
+  imports <- mapM imp is
+  defs <- mapM (function env) (zip [fromIntegral (length is)..] fs)
+  ex <- mapM (export env) (find "export")
+  mem <- optionalOne limits (find "memory")
+  tab <- optionalOne tableLimits (find "table")
+  gs <- mapM global (find "global")
+  entry <- optionalOne (startFunc env) (find "start")
+  es <- mapM (element env) (find "elem")
+  ds <- mapM dat (find "data")
+  let res = Resources mem tab gs entry es ds
+  pure (ModuleWith res imports (map fst defs) (concatMap snd defs ++ ex))
+  where
+    optionalOne _ [] = Right Nothing
+    optionalOne f [x] = Just <$> f x
+    optionalOne _ _ = Left "duplicate singleton field"
+    limits [A lo] = Limits <$> nat lo <*> pure Nothing
+    limits [A lo,A hi] = Limits <$> nat lo <*> (Just <$> nat hi)
+    limits _ = Left "invalid limits"
+    tableLimits xs = case reverse xs of
+      A "funcref":ys -> limits (reverse ys)
+      _ -> Left "expected funcref"
+    imp [Q m,Q n,L (A "func":xs)] = do
+      let (_,ds) = identifier xs
+      unless (all (field ["param","result"]) ds) (Left "bad function import")
+      Import <$> name m <*> name n <*> signature ds
+    imp _ = Left "bad import"
+    export env [Q n,L [A "func",A i]] = Export <$> name n <*> (FuncIdx <$> index env i)
+    export _ [Q n,L [A "memory",A "0"]] = ExportMemory <$> name n
+    export _ [Q n,L [A "table",A "0"]] = ExportTable <$> name n
+    export _ [Q n,L [A "global",A i]] = ExportGlobal <$> name n <*> (GlobalIdx <$> nat i)
+    export _ _ = Left "bad export"
+    startFunc env [A i] = FuncIdx <$> index env i
+    startFunc _ _ = Left "invalid start"
+    global [ty,L ops] = do
+      let (t,mut) = case ty of
+            L [A "mut",x] -> (x,True)
+            _ -> (ty,False)
+      initOps <- instructions M.empty M.empty ops
+      case initOps of
+        [op] -> Global <$> value t <*> pure mut <*> pure op
+        _ -> Left "bad initializer"
+    global _ = Left "invalid global"
+    element env (L [A "i32.const",A off]:A "func":ns) =
+      (,) <$> integer 32 off <*> mapM (ref env) ns
+    element _ _ = Left "bad element"
+    ref env (A s) = FuncIdx <$> index env s
+    ref _ _ = Left "bad element index"
+    dat [L [A "i32.const",A off],Q bytes] = (,) <$> integer 32 off <*> pure bytes
+    dat _ = Left "bad data"
+resolve _ = Left "expected (module ...)"
+
+function :: Names -> (Word32,[Node]) -> Result (Function,[Export])
+function env (i,ns) = do
+  let (_,xs) = identifier ns
+      (ds,ops) = span (field ["export","param","result","local"]) xs
+  sig <- signature ds
+  ps <- declarations "param" ds
+  ls <- declarations "local" ds
+  locals <- bindings (map fst (ps ++ ls))
+  inline <- mapM inlineExport (filter (field ["export"]) ds)
+  body <- instructions env locals ops
+  pure (Function sig (map snd ls) body,inline)
+  where
+    inlineExport (L [_,Q n]) = Export <$> name n <*> pure (FuncIdx i)
+    inlineExport _ = Left "invalid inline export"
+
+integer :: Num a => Int -> String -> Result a
+integer bits s = case readMaybe s :: Maybe Integer of
+  Just x | x >= negate (shiftL 1 (bits-1)) && x < shiftL 1 bits -> Right (fromInteger x)
+  _ -> Left ("invalid integer " ++ s)
+
+floatBits :: Int -> String -> Result Integer
+floatBits width raw
+  | s == "inf" = pure (sign + infinity)
+  | s == "nan" = pure (sign + infinity + shiftL 1 (mantissa-1))
+  | Just hex <- stripPrefix "nan:0x" s = case readMaybe ("0x" ++ hex) of
+      Just n | n > 0 && n < shiftL 1 mantissa -> pure (sign + infinity + n)
+      _ -> Left "bad NaN payload"
+  | otherwise = maybe (Left "bad float") Right $
+      if width == 32 then toInteger . castFloatToWord32 <$> readMaybe raw
+                     else toInteger . castDoubleToWord64 <$> readMaybe raw
+  where
+    (sign,s) = case raw of
+      '-':xs -> (shiftL 1 (width-1),xs)
+      _ -> (0,raw)
+    mantissa = if width == 32 then 23 else 52
+    infinity = shiftL 1 (width-1) - shiftL 1 mantissa
+
+instructions :: Names -> Names -> [Node] -> Result [Instruction]
+instructions funcs locals input = do
+  (ops,rest) <- go [] input
+  unless (null rest) (Left "unexpected control delimiter")
+  pure ops
+  where
+    go :: [Maybe String] -> [Node] -> Result ([Instruction],[Node])
+    go labels xs
+      | length labels > 256 = Left "control nesting limit"
+      | otherwise = case xs of
+          [] -> pure ([],[])
+          A k:_ | k == "end" || k == "else" -> pure ([],xs)
+          A k:ns | k `elem` ["block","loop","if"] -> do
+            let (key,after) = identifier ns
+                (rs,body) = span (field ["result"]) after
+            Signature _ t <- signature rs
+            (ops,rest) <- go (key:labels) body
+            (alt,end) <- case rest of
+              A "else":ys | k == "if" -> go (key:labels) ys
+              _ -> pure ([],rest)
+            case end of
+              A "end":ys -> do
+                let op = case k of
+                      "block" -> Block t ops
+                      "loop" -> Loop t ops
+                      _ -> If t ops alt
+                prepend [op] <$> go labels ys
+              _ -> Left ("missing end for " ++ k)
+          L (A k:args):ns | k == "block" || k == "loop" ->
+            go labels (A k:args ++ [A "end"] ++ ns)
+          L (A "if":args):ns -> do
+            let (key,after) = identifier args
+                (rs,body) = span (field ["result"]) after
+                (cond,arms) = break (field ["then"]) body
+            branches <- case arms of
+              [L (_:yes)] -> pure yes
+              [L (_:yes),L (A "else":no)] -> pure (yes ++ [A "else"] ++ no)
+              _ -> Left "malformed folded if"
+            go labels (cond ++ [A "if"] ++ maybe [] (pure . A) key ++ rs ++ branches ++ [A "end"] ++ ns)
+          L (A k:args):ns -> do
+            (op,operands) <- one labels k args
+            (prefix,rest) <- go labels operands
+            unless (null rest) (Left "invalid folded operands")
+            prepend (prefix ++ [op]) <$> go labels ns
+          A k:args -> do
+            (op,rest) <- one labels k args
+            prepend [op] <$> go labels rest
+          _ -> Left "expected instruction"
+    prepend prefix (ops,rest) = (prefix ++ ops,rest)
+    one labels k ns = case (k,ns) of
+      ("call_indirect",_) -> do
+        let (ds,rest) = span (field ["param","result"]) ns
+        s <- signature ds
+        pure (CallIndirect s,rest)
+      ("br_table",_) -> do
+        let (targets,rest) = span isIndex ns
+        case reverse targets of
+          A s:ts -> do
+            ls <- mapM (\x -> case x of
+                          A n -> labelIndex labels n
+                          _ -> Left "bad label") (reverse ts)
+            l <- labelIndex labels s
+            pure (BrTable ls l,rest)
+          _ -> Left "missing default target"
+      _ | Just op <- M.lookup (T.pack k) simple -> pure (op,ns)
+        | Just a <- M.lookup (T.pack k) accesses -> do
+            let (_,_,natural) = accessInfo a
+            (off,after) <- optionNat "offset=" 0 ns
+            (align,rest) <- optionNat "align=" (2^natural) after
+            case lookup align [(2^n,n) | n <- [0..natural]] of
+              Just n -> pure (Access a (MemArg n off),rest)
+              _ -> Left "invalid memory alignment"
+      (_,A s:rest) -> do
+        op <- case k of
+          "local.get" -> LocalGet . LocalIdx <$> index locals s
+          "local.set" -> LocalSet . LocalIdx <$> index locals s
+          "local.tee" -> LocalTee . LocalIdx <$> index locals s
+          "global.get" -> GlobalGet . GlobalIdx <$> nat s
+          "global.set" -> GlobalSet . GlobalIdx <$> nat s
+          "call" -> Call . FuncIdx <$> index funcs s
+          "return_call" -> ReturnCall . FuncIdx <$> index funcs s
+          "br" -> Br <$> labelIndex labels s
+          "br_if" -> BrIf <$> labelIndex labels s
+          "i32.const" -> I32Const <$> integer 32 s
+          "i64.const" -> I64Const <$> integer 64 s
+          "f32.const" -> F32Const . fromInteger <$> floatBits 32 s
+          "f64.const" -> F64Const . fromInteger <$> floatBits 64 s
+          _ -> Left ("unknown instruction " ++ k)
+        pure (op,rest)
+      _ -> Left ("unknown instruction or missing argument: " ++ k)
+    labelIndex labels s = LabelIdx <$> index (M.fromList [(key,i) | (Just key,i) <- reverse (zip labels [0..])]) s
+    isIndex (A (c:_)) = c == '$' || isDigit c
+    isIndex _ = False
+    optionNat key _ (A s:rest) | Just x <- stripPrefix key s = do
+      n <- nat x
+      pure (n,rest)
+    optionNat _ fallback ns = pure (fallback,ns)
+    accesses = M.fromList [(k,a) | a <- [minBound..maxBound],let (k,_,_) = accessInfo a]
+    simple = M.union byName (M.fromList
+      [("nop",Nop),("unreachable",Unreachable),("drop",Drop),("return",Return),("select",Select),
+       ("memory.size",MemorySize),("memory.grow",MemoryGrow),("memory.copy",MemoryCopy),("memory.fill",MemoryFill)])

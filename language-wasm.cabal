@@ -24,6 +24,7 @@ library
     Language.WebAssembly.Validate
     Language.WebAssembly.Binary
     Language.WebAssembly.Pretty
+    Language.WebAssembly.Parser
     Language.WebAssembly.Build
 
 test-suite spec

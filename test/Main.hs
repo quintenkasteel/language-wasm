@@ -37,6 +37,21 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "WAT" $ do
+    it "resolves named operands and nested comments" $
+      parseWat "(module (;a (;b;) ;) (func $f (export \"add\") (param $x i32) (param $y i32) (result i32) (i32.add (local.get $x) (local.get $y))))"
+        `shouldBe` Right add
+    it "handles named branches and folded control" $
+      parseWat "(module (func (block $b (br $b))))"
+        `shouldBe` Right (Module [] [Function (Signature [] Nothing) [] [Block Nothing [Br (LabelIdx 0)]]] [])
+    it "rejects unresolved functions" $ parseWat "(module (func call $missing))" `shouldSatisfy` isLeft
+    it "rejects duplicate locals" $ parseWat "(module (func (param $x i32) (local $x i32)))" `shouldSatisfy` isLeft
+    it "rejects trailing text" $ parseWat "(module) wat" `shouldSatisfy` isLeft
+    it "rejects truncated if" $ parseWat "(module (func if))" `shouldSatisfy` isLeft
+    it "rejects invalid utf8" $ parseWatBytes (B.pack [255]) `shouldSatisfy` isLeft
+    it "round trips binary data and resource fields" $ do
+      m <- checked resourceModule
+      parseWat (renderWat m) `shouldBe` Right resourceModule
   describe "module resources" $ do
     it "rejects memory access without a memory" $
       buildModule [] [("f",Function (Signature [] Nothing) [] [MemorySize,Drop])]
@@ -176,6 +191,7 @@ integration = do
              ++ many ++ [exported (T.pack (show n)) [] (Const64 n) | n <- constants]
   m <- either (fail . show) pure (buildModule [host] (defs ++ extras))
   decode (encode m) `shouldBe` Right (toModule m)
+  parseWat (renderWat m) `shouldBe` Right (toModule m)
   callProcess "node" ["test/runtime.mjs", T.unpack (renderWat m), show (B.unpack (encode m))]
   v <- checked resourceModule
   callProcess "node" ["test/runtime.mjs", T.unpack (renderWat v), show (B.unpack (encode v)), "resources"]
