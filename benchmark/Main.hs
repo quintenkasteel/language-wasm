@@ -66,8 +66,55 @@ kernels =
     set = LocalSet . LocalIdx
     step = [get 0, I32Const 1664525, I32Mul, I32Const 1013904223, I32Add]
 
+-- Two adjacent arrays of 524288 i32s. Both implementations use wrapping
+-- arithmetic and accept non-multiples of four. The SIMD loop consumes
+-- four values per iteration and the scalar loop handles the remainder.
+dotModule :: Module
+dotModule =
+  ModuleWith
+    emptyResources {memory = Just (Limits 64 Nothing)}
+    []
+    [dot False, dot True]
+    [ExportMemory "memory", Export "scalar" (FuncIdx 0), Export "vector" (FuncIdx 1)]
+  where
+    dot vector =
+      Function
+        (FunctionType [I32] [I32])
+        ([I32] ++ [V128 | vector])
+        ((if vector then loop 4 2 vectorOps ++ reduce else []) ++ loop 1 1 scalarOps ++ [get 1])
+    get = LocalGet . LocalIdx
+    loop stride acc ops =
+      [ Block
+          Nothing
+          [ Loop
+              Nothing
+              ( [ get 0,
+                  I32Const stride,
+                  I32LtU,
+                  BrIf (LabelIdx 1),
+                  get 0,
+                  I32Const stride,
+                  I32Sub,
+                  LocalSet (LocalIdx 0),
+                  get acc
+                ]
+                  ++ ops
+                  ++ [LocalSet (LocalIdx acc), Br (LabelIdx 0)]
+              )
+          ]
+      ]
+    addr = [get 0, I32Const 2, I32Shl]
+    loadBoth load = concat [addr ++ [load off] | off <- [0, 2097152]]
+    scalarOps = loadBoth (Access Load32 . MemArg 2) ++ [I32Mul, I32Add]
+    vectorOps =
+      loadBoth (\off -> Simd "v128.load" (Just (MemArg 2 off)) [])
+        ++ [Simd "i32x4.mul" Nothing [], Simd "i32x4.add" Nothing []]
+    reduce = [I32Const 0] ++ concat [[get 2, Simd "i32x4.extract_lane" Nothing [i], I32Add] | i <- [0 .. 3]] ++ [LocalSet (LocalIdx 1)]
+
 main :: IO ()
 main = do
+  dots <- either (fail . show) pure (validate dotModule)
+  B.writeFile "benchmark/dot.wasm" (encode dots)
   v <- either (fail . show) pure (validate kernels >>= optimize)
   abi <- either (fail . show) pure (manifest v)
   core <- either (fail . show) pure (Core.fromBinary (encode v))

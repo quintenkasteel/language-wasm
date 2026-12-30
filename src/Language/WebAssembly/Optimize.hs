@@ -4,8 +4,9 @@ module Language.WebAssembly.Optimize
 import Data.List (foldl')
 import Language.WebAssembly.AST
 import Language.WebAssembly.Validate
+import Language.WebAssembly.Specialize (specialize)
 
-data Pass = FoldIntegers | RemoveNops | RemoveDeadCode | FuseLocals
+data Pass = FoldIntegers | RemoveNops | RemoveDeadCode | FuseLocals | SpecializeGC
   deriving (Eq,Show,Enum,Bounded)
 
 -- | Bottom-up, including both arms of conditionals. Revalidate after edits.
@@ -25,12 +26,17 @@ rewrite f = go
     nested op = op
 
 optimize :: ValidatedModule -> Either ValidationError ValidatedModule
-optimize = optimizeWith [RemoveDeadCode,RemoveNops,FuseLocals,FoldIntegers]
+optimize = optimizeWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeGC,FoldIntegers]
 
 optimizeWith :: [Pass] -> ValidatedModule -> Either ValidationError ValidatedModule
-optimizeWith passes = transform (\ops -> foldl' (flip apply) ops passes)
+optimizeWith passes v = validate (foldl' step (toModule v) passes)
+  where
+    step m SpecializeGC = specialize m
+    step (ModuleWith r is fs es) pass =
+      ModuleWith r is [Function t ls (rewrite (apply pass) xs) | Function t ls xs <- fs] es
 
 apply :: Pass -> [Instruction] -> [Instruction]
+apply SpecializeGC = id -- handled at module scope
 apply RemoveNops = filter (/= Nop)
 apply RemoveDeadCode = live
   where

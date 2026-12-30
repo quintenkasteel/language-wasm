@@ -77,7 +77,7 @@ compile :: Program -> Either LinkError Artifact
 compile = compileWith []
 
 compileOptimized :: Program -> Either LinkError Artifact
-compileOptimized = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,FoldIntegers]
+compileOptimized = compileWith [RemoveDeadCode,RemoveNops,FuseLocals,SpecializeGC,FoldIntegers]
 
 compileWith :: [Pass] -> Program -> Either LinkError Artifact
 compileWith passes program = do

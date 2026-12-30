@@ -94,6 +94,36 @@ main = hspec $ do
       let body = [C.Scope "outer" Nothing [C.Get "x",C.Choose Nothing [C.Jump "outer"] []], C.Get "x"]
       out <- either (fail . show) pure (C.compile (program [fn "main" body]))
       C.wat out `shouldSatisfy` T.isInfixOf "br 1"
+  describe "bounded GC specialization" $ do
+    let ty = TypeIdx 0
+        record mut = emptyResources{recTypes=[Struct [Field I32 mut]]}
+        build mut ops = ModuleWith (record mut) []
+          [Function (Signature [I32] (Just I32)) [] ops] []
+        get = LocalGet (LocalIdx 0)
+        box = [get,StructNew ty,StructGet ty 0]
+        runPass m = fmap toModule (validate m >>= optimizeWith [SpecializeGC])
+    it "eliminates immutable fields and combines wrapping offsets" $ property $ withMaxSuccess 1000 $
+      \a b -> runPass (build False (box ++ [I32Const a,I32Add,I32Const b,I32Add]))
+        == Right (build False ([get] ++ if a+b==0 then [] else [I32Const (a+b),I32Add]))
+    it "leaves mutable structs alone" $
+      runPass (build True box) `shouldBe` Right (build True box)
+    it "preserves null dereferences, division traps and unknown branches" $ do
+      let cases = [box ++ [Drop,RefNull ty,StructGet ty 0],
+                   box ++ [I32Const 0,I32DivS],
+                   box ++ [If (Just I32) [I32Const 1] [I32Const 2]]]
+      mapM_ (\ops -> runPass (build False ops) `shouldBe` Right (build False ops)) cases
+    it "discards speculative changes on unbounded recursion" $ do
+      let m = build False (box ++ [ReturnCall (FuncIdx 0)])
+      runPass m `shouldBe` Right m
+    it "retains host calls in order even when their arguments can be folded" $ do
+      let m ops = ModuleWith (record False) [Import "h" "log" (Signature [I32] Nothing)]
+            [Function (Signature [I32] (Just I32)) [] ops] []
+          rest = [Call (FuncIdx 0),I32Const 3,Call (FuncIdx 0),get]
+      runPass (m (box ++ rest)) `shouldBe` Right (m (get:rest))
+    it "keeps references that escape to the caller" $ do
+      let m = ModuleWith (record False) []
+            [Function (Signature [I32] (Just (Ref NonNull ty))) [] [get,StructNew ty]] []
+      runPass m `shouldBe` Right m
   describe "transformations" $ do
     it "folds arithmetic modulo 2^32" $ property $ withMaxSuccess 1000 $
       \a b -> let f xs = Module [] [Function (Signature [] (Just I32)) [] xs] []

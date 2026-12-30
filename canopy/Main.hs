@@ -10,6 +10,8 @@ import Language.WebAssembly.Compiler
 
 main :: IO ()
 main = do
+  baseline <- either (fail . show) pure (compileWith [RemoveDeadCode,RemoveNops,FuseLocals,FoldIntegers] program)
+  B.writeFile "canopy-baseline.wasm" (wasm baseline)
   out <- either (fail . show) pure (compileOptimized program)
   B.writeFile "canopy.wasm" (wasm out)
   T.putStr (wat out)

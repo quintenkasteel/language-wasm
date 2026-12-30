@@ -2,7 +2,7 @@
 
 Build and edit WebAssembly modules in Haskell, validate them, and
 emit either a binary or readable WAT. The library uses base, binary, bytestring,
-containers, parsec and text. Assembly and validation run entirely in Haskell.
+containers, parsec, text and transformers. Assembly and validation run entirely in Haskell.
 
 ## Try it
 
@@ -117,6 +117,26 @@ bytes when byte fidelity matters. Parsing uses resource limits including
 100,000 vector entries, 1,024 binary control levels, 256 text nesting
 levels and four million text characters. Validation cannot prevent runtime
 traps or guarantee availability of proposals in a particular engine.
+
+## Optimization
+
+Both `optimize` and `compileOptimized` use `SpecializeGC`. The pass follows
+known function references and immutable struct fields across small calls.
+For example, the closure and recursive list in `canopy/Main.hs` reduce to
+a wrapping addition of 12, a host report, and the return of that same value.
+The unoptimized example is also emitted for differential testing.
+
+The pass considers functions with i32 parameters and results that construct
+a struct at the top level. It limits evaluation to 256 instruction visits
+per candidate. It preserves void callbacks in order and abandons the
+rewrite when it cannot account for an effect, trap or escaping reference.
+Use `compileWith` or `optimizeWith` for explicit pass selection. The
+indexed Core codec preserves the supplied program and does no optimization.
+
+For repeated work, expose one loop over a buffer or a count. Keep the
+checked bridge for calls from JavaScript. Unary i32 signatures have a
+specialized wrapper which checks arity, argument and result without
+allocating an argument array on each invocation.
 
 ## Benchmarks
 

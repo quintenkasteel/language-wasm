@@ -10,3 +10,5 @@ __pycache__/
 benchmark/kernels.wasm
 benchmark/abi.json
 benchmark/variants.bin
+canopy-baseline.wasm
+benchmark/dot.wasm

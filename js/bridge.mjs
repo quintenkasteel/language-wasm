@@ -19,6 +19,19 @@ function check(type, value, where) {
 
 function wrap(fn, receiver, label, params, results) {
   if (typeof fn !== 'function') throw new TypeError('Missing function ' + label)
+  // Select once when linking. Keep the receiver, arity and both range
+  // checks even for the common single-argument integer ABI.
+  if (params.length === 1 && params[0] === 'i32' &&
+      results.length === 1 && results[0] === 'i32') {
+    const invoke = receiver === undefined ? fn : Function.prototype.bind.call(fn, receiver)
+    return function checkedI32(x) {
+      if (arguments.length !== 1) throw new TypeError(label + ' arity mismatch')
+      if (typeof x !== 'number' || (x | 0) !== x) throw new TypeError(label + ' argument 0 expected i32')
+      const result = invoke(x)
+      if (typeof result !== 'number' || (result | 0) !== result) throw new TypeError(label + ' result expected i32')
+      return result
+    }
+  }
   return (...args) => {
     if (args.length !== params.length) throw new TypeError(label + ' arity mismatch')
     params.forEach((type, i) => check(type, args[i], label + ' argument ' + i))

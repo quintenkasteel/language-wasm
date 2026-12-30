@@ -2,7 +2,7 @@
 const fs = require('node:fs')
 const { chromium, firefox } = require('playwright')
 
-async function measure({ binary, abi, bridge, packed, canopy }) {
+async function measure({ binary, abi, bridge, packed, canopy, baseline, dot, previousBridge }) {
   const { connect } = await import(bridge)
   const bytes = Uint8Array.from(binary)
   const compiled = new WebAssembly.Module(bytes)
@@ -68,6 +68,22 @@ async function measure({ binary, abi, bridge, packed, canopy }) {
     for (let i = 0; i < 2000000; i++) x = api.step(x)
     return x
   })
+  if (previousBridge) {
+    const prev = await import(previousBridge)
+    const previous = (await prev.connect(compiled, abi)).api
+    results.previousChecked2M = compare(x => {
+      for (let i = 0; i < 2000000; i++) x = step(x)
+      return x
+    }, x => {
+      for (let i = 0; i < 2000000; i++) x = previous.step(x)
+      return x
+    })
+  }
+  // Same recurrence as checked2M, one checked call for the whole loop.
+  results.batched2M = compare(x => {
+    for (let i = 0; i < 2000000; i++) x = step(x)
+    return x
+  }, x => api.run0000(x, 2000000))
   // Distinct export names discourage source-cache hits. Time creation and
   // first call separately from the warmed tasks. Exclude fixture preparation.
   const all = Uint8Array.from(packed)
@@ -106,6 +122,8 @@ async function measure({ binary, abi, bridge, packed, canopy }) {
     return sum
   }
   const guest = await WebAssembly.instantiate(Uint8Array.from(canopy), { host: { report } })
+  const old = await WebAssembly.instantiate(Uint8Array.from(baseline), { host: { report } })
+  const unoptimized = old.instance.exports.run
   const wasmUpdate = guest.instance.exports.run
   function updateBatch(update, x) {
     reports = 0
@@ -121,7 +139,35 @@ async function measure({ binary, abi, bridge, packed, canopy }) {
   for (const x of [0, -12, 30, 2147483647]) {
     if (jsUpdate(x) !== wasmUpdate(x)) throw Error('update mismatch')
   }
+  results.original250k = compare(x => updateBatch(jsUpdate, x), x => updateBatch(unoptimized, x))
   results.canopy250k = compare(x => updateBatch(jsUpdate, x), x => updateBatch(wasmUpdate, x))
+  const dots = (await WebAssembly.instantiate(Uint8Array.from(dot))).instance.exports
+  const left = new Int32Array(dots.memory.buffer, 0, 524288)
+  const right = new Int32Array(dots.memory.buffer, left.byteLength, left.length)
+  let seed = 97
+  for (let i = 0; i < left.length; i++) {
+    left[i] = seed = step(seed)
+    right[i] = seed = step(seed)
+  }
+  function jsDot(n) {
+    let acc = 0
+    while (n > 0) {
+      --n
+      acc = (acc + Math.imul(left[n], right[n])) | 0
+    }
+    return acc
+  }
+  for (let i = 0; i < 20000; i++) {
+    const n = i % 127
+    if (jsDot(n) !== dots.scalar(n) || jsDot(n) !== dots.vector(n)) throw Error('dot mismatch')
+  }
+  function dotBatch(fn, x) {
+    let result = 0
+    for (let j = 0; j < 32; j++) result = (result + fn(left.length - x - j)) | 0
+    return result
+  }
+  results.scalarDot = compare(x => dotBatch(jsDot, x), x => dotBatch(dots.scalar, x))
+  results.simdDot = compare(x => dotBatch(jsDot, x), x => dotBatch(dots.vector, x))
   return results
 }
 
@@ -131,7 +177,12 @@ async function main() {
   const bridge = 'data:text/javascript;base64,' + fs.readFileSync('js/bridge.mjs').toString('base64')
   const packed = Array.from(fs.readFileSync('benchmark/variants.bin'))
   const canopy = Array.from(fs.readFileSync('canopy.wasm'))
-  const params = { binary, abi, bridge, packed, canopy }
+  const baseline = Array.from(fs.readFileSync('canopy-baseline.wasm'))
+  const dot = Array.from(fs.readFileSync('benchmark/dot.wasm'))
+  const previousBridge = process.env.BASELINE_BRIDGE
+    ? 'data:text/javascript;base64,' + fs.readFileSync(process.env.BASELINE_BRIDGE).toString('base64')
+    : null
+  const params = { binary, abi, bridge, packed, canopy, baseline, dot, previousBridge }
   const result = { ['Node ' + process.version]: await measure(params) }
   for (const engine of process.env.NODE_ONLY ? [] : [chromium, firefox]) {
     const opts = {headless:true}

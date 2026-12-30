@@ -1,5 +1,80 @@
 # Native Wasm versus equivalent JavaScript
 
+## Specialization, batching and SIMD
+
+Five fresh runs per engine on a shared Linux worker. Values are median
+times in **milliseconds** across five per-run medians. Lower is faster.
+Version numbers and all individual medians are in [optimized.csv](optimized.csv).
+Each comparison checks equivalent outputs. The pre-specialization Canopy
+module and the previous checked bridge were measured during the same
+runs. Workloads run in a fixed sequence and JS/Wasm ordering alternates
+within each workload. These are microbenchmarks, with coarse timer resolution
+in Firefox and some background load. Small differences are inconclusive.
+
+| Workload | Node 24 | Chromium 158 | Firefox 153 |
+|---|---:|---:|---:|
+| 250k updates, JS | 2.49 | 4.60 | 6.00 |
+| 250k updates, previous Wasm | 4.69 | 7.00 | 18.00 |
+| 250k updates, specialized Wasm | 3.56 | 6.20 | 5.00 |
+| 2M steps, direct JS | 2.56 | 2.60 | 4.00 |
+| 2M calls, previous checked Wasm | 76.68 | 77.70 | 166.00 |
+| 2M calls, specialized checked Wasm | 17.22 | 22.40 | 20.00 |
+| 2M steps in one checked Wasm call | 2.52 | 2.50 | 8.00 |
+| Dot product, JS | 8.91 | 10.30 | 26.00 |
+| Dot product, scalar Wasm | 11.74 | 12.70 | 105.00 |
+| Dot product, SIMD Wasm | 1.82 | 2.00 | 61.00 |
+
+## What changed
+
+The Haskell pass tracks immutable local allocations and known call targets.
+It interprets only a bounded set of operations, then emits a smaller
+native AST. The callback-heavy example still makes 250,000 host calls.
+The checked bridge selects a direct unary i32 wrapper once during linking.
+The batched recurrence crosses the bridge once and performs the same
+two million steps inside Wasm. That batching is appropriate only when
+the intermediate values do not need to be observed by JS.
+
+The dot product reads two adjacent Int32Arrays directly from Wasm memory.
+It sums products modulo 2^32, so reassociation is exact. Each timed sample
+runs 32 dot products of slightly varying lengths, about 16.8 million
+pairs overall. The vector version uses i32x4.mul and i32x4.add, reduces
+four lanes, and handles the final zero to three elements with scalar
+instructions. Both Wasm implementations are hand-built with AST constructors.
+The optimizer does not automatically vectorize arbitrary loops. Input
+preparation is outside the measurement. Data copying could change the
+result for applications that do not already use shared views.
+
+### Research behind the choices
+
+- [V8 on compiling garbage-collected languages](https://v8.dev/blog/wasm-gc-porting)
+  describes escape analysis and resolving indirect calls. These guided
+  the bounded specialization pass. No external optimizer is invoked.
+- [V8 on speculative inlining](https://v8.dev/blog/wasm-speculative-optimizations)
+  explains why engines can improve indirect calls after observing their
+  targets. The benchmark warms both implementations and keeps separate
+  creation measurements.
+- [V8 on SIMD](https://v8.dev/features/simd) describes applying one operation
+  to multiple independent values. The sequential recurrence has a dependency
+  between iterations, so the vector experiment uses the independent products
+  of two arrays instead.
+- [MDN on JS builtins and glue overhead](https://developer.mozilla.org/en-US/docs/WebAssembly/Guides/JavaScript_builtins)
+  motivates measuring repeated transitions separately from bulk computation.
+
+### Reproduce the comparison
+
+Use the commands below from the repository root with Stack, Node and
+Playwright installed. The old bridge is optional. Its benchmark is omitted
+when BASELINE_BRIDGE is unset. The example builds both compiler variants.
+
+```sh
+stack run canopy-example > canopy.wat
+stack run wasm-benchmark
+git show 354e0a5dd2bf0836c0435c3a6895be0b4d33a7c2:js/bridge.mjs > /tmp/language-wasm-before.mjs
+BASELINE_BRIDGE=/tmp/language-wasm-before.mjs node benchmark/run.cjs
+```
+
+## Earlier measurements before specialization
+
 Five fresh runs on a shared Linux worker, using Node 24.24.0, headless
 Chromium 158.0.8127.0 and headless Firefox 153.0. Each cell gives
 **JavaScript / Wasm** in milliseconds, lower is faster. Values are the
@@ -33,9 +108,9 @@ a 4 MiB memory or typed array, and one call. It compares new Function
 with WebAssembly.Module and Instance in memory, excluding network,
 Haskell build time, bridge setup and fixture generation.
 
-## Reproduce
+### Original setup
 
-From the repository root with Stack, Node and Playwright installed, run
+For the original harness use commit `354e0a5` and run
 
 ```sh
 stack run canopy-example > canopy.wat

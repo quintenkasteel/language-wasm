@@ -63,6 +63,12 @@ export async function exercise(assert, bytes, abi) {
   await assert.rejects(connect(module, abi), /Missing function/)
   await assert.rejects(connect(module, abi, {host: Object.create(hosts)}), /Missing function/)
   await assert.rejects(connect(module, abi, {host: {...hosts, callback: 0}}), /host.callback/)
+  const poison = { valueOf() { throw Error('unexpected implicit coercion') } }
+  assert.throws(() => api.double(poison), /argument 0 expected i32/)
+  for (const invalid of [poison, 3n, NaN, 1.5, 2 ** 31, undefined]) {
+    const badResult = await connect(module, abi, { host: { ...hosts, callback: () => invalid } })
+    assert.throws(() => badResult.api.callJS(1), /callback result expected i32/)
+  }
   const marker = new Error('host failure')
   const bad = (await connect(module, abi, {host: {
     ...hosts, callback() { throw marker }, transform() { return 7 }, consume() { return 2 }

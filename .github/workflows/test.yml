@@ -59,8 +59,10 @@ jobs:
           wasm-tools validate --features=-all,wasm3 --validate-custom canopy.wasm
           wasm-tools parse canopy.wat -o rebuilt.wasm
           wasm-tools validate --features=-all,wasm3 rebuilt.wasm
+          wasm-tools validate --features=-all,wasm3 canopy-baseline.wasm
           node canopy/run.mjs
       - name: Check JS and Wasm benchmark outputs
         run: |
           stack --system-ghc --no-install-ghc run wasm-benchmark
+          wasm-tools validate --features=-all,wasm3 benchmark/dot.wasm
           NODE_ONLY=1 node benchmark/run.cjs
