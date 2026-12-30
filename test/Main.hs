@@ -2,6 +2,7 @@
 module Main where
 
 import qualified Data.ByteString as B
+import Data.Either (isLeft)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as UTF8
 import Language.WebAssembly
@@ -36,6 +37,26 @@ constantRoundTrip t op n = case validate m of
 
 main :: IO ()
 main = hspec $ do
+  describe "binary decoder" $ do
+    let header = B.pack [0,97,115,109,1,0,0,0]
+        malformed bytes = it ("rejects " ++ show bytes) $
+          decode (header <> B.pack bytes) `shouldSatisfy` isLeft
+    malformed [1,1,0,1,1,0]
+    malformed [1,2,0,0]
+    malformed [3,2,1,0]
+    malformed [0,2,1,255]
+    malformed [1,0x80,0x80,0x80,0x80,0x80,0]
+    malformed [1,0x80,0x80,0x80,0x80,0x10]
+    malformed [10,4,1,2,0,11]
+    it "skips framed custom metadata" $
+      decode (header <> B.pack [0,3,1,97,1]) `shouldBe` Right (Module [] [] [])
+    it "round trips arbitrary f32 and f64 bit patterns" $ property $ withMaxSuccess 1000 $
+      \a b -> let m = Module [] [Function (Signature [] Nothing) []
+                       [F32Const a,Drop,F64Const b,Drop]] []
+               in fmap (decode . encode) (validate m) == Right (Right m)
+    it "rejects truncated bodies" $ do
+      m <- checked add
+      decode (B.init (encode m)) `shouldSatisfy` isLeft
   describe "control frames" $ do
     let bad ops e = buildModule [] [("f",Function (Signature [] Nothing) [] ops)]
           `shouldBe` Left (At (FuncIdx 0) 0 e)
@@ -138,4 +159,5 @@ integration = do
               ("last",Function (Signature [] (Just I32)) [] [Call (FuncIdx 157)])]
              ++ many ++ [exported (T.pack (show n)) [] (Const64 n) | n <- constants]
   m <- either (fail . show) pure (buildModule [host] (defs ++ extras))
+  decode (encode m) `shouldBe` Right (toModule m)
   callProcess "node" ["test/runtime.mjs", T.unpack (renderWat m), show (B.unpack (encode m))]

@@ -1,4 +1,4 @@
-module Language.WebAssembly.Binary (encode) where
+module Language.WebAssembly.Binary (encode, decode, DecodeError (..)) where
 
 import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
@@ -9,6 +9,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text.Encoding as Text
 import Data.Word (Word8)
 import Language.WebAssembly.AST
+import Language.WebAssembly.Decode (decode, DecodeError (..))
 import Language.WebAssembly.Numeric (numeric)
 import Language.WebAssembly.Validate (ValidatedModule, toModule)
 
