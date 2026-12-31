@@ -18,7 +18,10 @@ import qualified Data.Map.Strict as Map
 import qualified Language.WebAssembly.SIMD as V
 import qualified Language.WebAssembly.Syntax as S
 import System.Environment (lookupEnv)
+import System.Exit (ExitCode(..))
+import System.IO (hClose)
 import System.Process (callProcess)
+import qualified System.Process as Process
 import Test.Hspec
 import Test.QuickCheck (property, withMaxSuccess)
 
@@ -647,6 +650,8 @@ main = hspec $ do
     it "round trips i64 immediates" $ property $ withMaxSuccess 1000 $
       \n -> constantRoundTrip I64 (I64Const n) (toInteger n)
   run <- runIO (lookupEnv "WASM_INTEGRATION")
+  when (run == Just "1") $
+    it "agrees with WABT on every integer folding edge case, including traps" integerParity
   describe "JavaScript ABI" $ do
     it "rejects a v128 crossing the JS boundary" $ do
       m <- checked (Module [] [Function (Signature [V128] Nothing) [] []] [Export "bad" (FuncIdx 0)])
@@ -683,6 +688,36 @@ main = hspec $ do
   case run of
     Just "1" -> it "executes both encodings in Node and compares with WABT" integration
     _ -> pure ()
+
+-- Run one module per variant through the same independent interpreter.
+-- Each export has a deterministic name so a mismatch identifies its inputs.
+integerParity :: IO ()
+integerParity = do
+  let cases ty lit ops =
+        [(ty,[lit a,lit b,op]) | a <- [minBound,-1,0,1,13,maxBound],
+         b <- [minBound,-65,-33,-1,0,1,2,31,32,33,63,64,65,maxBound], op <- ops]
+      trials = cases I32 I32Const [I32And,I32Or,I32Xor,I32Shl,I32ShrU,I32ShrS,I32Rotl,I32Rotr,
+                                  I32Add,I32Mul,I32DivS,I32DivU] ++
+               cases I64 I64Const [I64And,I64Or,I64Xor,I64Shl,I64ShrU,I64ShrS,I64Rotl,I64Rotr,
+                                  I64Add,I64Mul,I64DivS,I64DivU]
+      funcs = [Function (Signature [] (Just t)) [] ops | (t,ops) <- trials]
+      exports = zipWith (\i _ -> Export (T.pack ("case" ++ show i)) (FuncIdx i)) [0..] funcs
+      command = (Process.proc "wasm-interp" ["-","--run-all-exports"])
+        { Process.std_in = Process.CreatePipe, Process.std_out = Process.CreatePipe }
+      execute m = Process.withCreateProcess command $ \input output _ child -> do
+        Just writer <- pure input
+        Just reader <- pure output
+        B.hPut writer (encode m)
+        hClose writer
+        results <- lines . T.unpack . UTF8.decodeUtf8 <$> B.hGetContents reader
+        Process.waitForProcess child `shouldReturn` ExitSuccess
+        length results `shouldBe` length trials
+        pure results
+  original <- checked (Module [] funcs exports)
+  folded <- either (fail . show) pure (optimizeWith [FoldIntegers] original)
+  expected <- execute original
+  actual <- execute folded
+  [ (ops,x,y) | ((_,ops),x,y) <- zip3 trials expected actual, x /= y ] `shouldBe` []
 
 integration :: IO ()
 integration = do
