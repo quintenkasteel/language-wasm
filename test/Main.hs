@@ -437,6 +437,27 @@ main = hspec $ do
             [Function (Signature [I32] (Just (Ref NonNull ty))) [] [get,StructNew ty]] []
       runPass m `shouldBe` Right m
   describe "transformations" $ do
+    let foldBody ty input expected =
+          let make ops = Module [Import "host" "value" (Signature [] (Just ty))]
+                    [Function (Signature [] (Just ty)) [] ops] []
+          in fmap toModule (validate (make input) >>= optimizeWith [FoldIntegers])
+               `shouldBe` Right (make expected)
+    it "preserves host evaluation through identities and absorbing constants" $ do
+      let call = Call (FuncIdx 0)
+      foldBody I32 [call,I32Const 0,I32Add,I32Const 1,I32DivS] [call]
+      foldBody I64 [call,I64Const 64,I64ShrU,I64Const (-1),I64And] [call]
+      foldBody I32 [call,I32Const 0,I32Mul] [call,Drop,I32Const 0]
+      foldBody I64 [call,I64Const (-1),I64Or] [call,Drop,I64Const (-1)]
+    it "preserves a potential trap even when the result is discarded" $ do
+      let trap = [I32Const minBound,I32Const (-1),I32DivS]
+      foldBody I32 (trap ++ [I32Const 0,I32And]) (trap ++ [Drop,I32Const 0])
+    it "masks shift distances and distinguishes arithmetic and logical shifts" $ do
+      foldBody I32 [I32Const (-1),I32Const (-1),I32ShrU] [I32Const 1]
+      foldBody I64 [I64Const minBound,I64Const 127,I64ShrS] [I64Const (-1)]
+      foldBody I64 [I64Const (-1),I64Const 65,I64ShrU] [I64Const maxBound]
+      foldBody I32 [I32Const minBound,I32Const 33,I32Rotl] [I32Const 1]
+      foldBody I64 [I64Const 1,I64Const 1,I64Rotr] [I64Const minBound]
+      foldBody I32 [I32Const 3,I32Const 5,I32Xor,I32Const 7,I32And] [I32Const 6]
     it "folds arithmetic modulo 2^32" $ property $ withMaxSuccess 1000 $
       \a b -> let f xs = Module [] [Function (Signature [] (Just I32)) [] xs] []
                in fmap toModule (validate (f [I32Const a,I32Const b,I32Sub]) >>= optimize)

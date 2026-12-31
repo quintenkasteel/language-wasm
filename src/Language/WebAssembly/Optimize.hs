@@ -3,6 +3,7 @@ module Language.WebAssembly.Optimize
   ( Pass (..), optimize, optimizeWith, transform, rewrite ) where
 
 import Control.Monad.Trans.State.Strict (State, evalState, get, put)
+import Data.Bits ((.&.), (.|.), xor, rotateL, rotateR, shiftL, shiftR)
 import Data.List (foldl')
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -87,9 +88,40 @@ foldIntegers = reverse . foldl' step []
     step (I64Const b:I64Const a:xs) I64Add = I64Const (a+b):xs
     step (I64Const b:I64Const a:xs) I64Sub = I64Const (a-b):xs
     step (I64Const b:I64Const a:xs) I64Mul = I64Const (a*b):xs
+    step (I32Const b:I32Const a:xs) op
+      | Just n <- bitwise 32 a b op = I32Const n:xs
+    step (I64Const b:I64Const a:xs) op
+      | Just n <- bitwise 64 a b op = I64Const n:xs
+    -- Removing only the right operand leaves the left evaluation intact.
+    -- An absorbing operand still consumes the evaluated value via drop.
+    step (I32Const b:xs) op
+      | b == 0 && op `elem` [I32Add,I32Sub,I32Or,I32Xor] = xs
+      | b == 1 && op `elem` [I32Mul,I32DivS,I32DivU] = xs
+      | b == -1 && op == I32And = xs
+      | b .&. 31 == 0 && op `elem` [I32Shl,I32ShrU,I32ShrS,I32Rotl,I32Rotr] = xs
+      | b == 0 && op `elem` [I32Mul,I32And] = I32Const 0:Drop:xs
+      | b == -1 && op == I32Or = I32Const (-1):Drop:xs
+    step (I64Const b:xs) op
+      | b == 0 && op `elem` [I64Add,I64Sub,I64Or,I64Xor] = xs
+      | b == 1 && op `elem` [I64Mul,I64DivS,I64DivU] = xs
+      | b == -1 && op == I64And = xs
+      | b .&. 63 == 0 && op `elem` [I64Shl,I64ShrU,I64ShrS,I64Rotl,I64Rotr] = xs
+      | b == 0 && op `elem` [I64Mul,I64And] = I64Const 0:Drop:xs
+      | b == -1 && op == I64Or = I64Const (-1):Drop:xs
     step (I32Const n:xs) I32Eqz = I32Const (if n == 0 then 1 else 0):xs
     step (I64Const n:xs) I64Eqz = I32Const (if n == 0 then 1 else 0):xs
     step xs op = op:xs
+    bitwise width a b op
+      | op `elem` [I32And,I64And] = Just (a .&. b)
+      | op `elem` [I32Or,I64Or] = Just (a .|. b)
+      | op `elem` [I32Xor,I64Xor] = Just (xor a b)
+      | op `elem` [I32Shl,I64Shl] = Just (shiftL a count)
+      | op `elem` [I32ShrS,I64ShrS] = Just (shiftR a count)
+      | op `elem` [I32ShrU,I64ShrU] = Just (fromInteger ((toInteger a `mod` (2^width)) `shiftR` count))
+      | op `elem` [I32Rotl,I64Rotl] = Just (rotateL a count)
+      | op `elem` [I32Rotr,I64Rotr] = Just (rotateR a count)
+      | otherwise = Nothing
+      where count = fromIntegral b .&. (width-1)
 
 -- A closed expression consumes no surrounding operands. Only total
 -- integer instructions are eligible, never loads, globals, calls or div.
