@@ -42,16 +42,27 @@ main = do
   unless (foldField "bad" (0::Int32) 2 2 [] Sum == Nothing) (fail "invalid projection")
 
 workload :: Program
-workload = Program layout [] fs [(symbol f,symbol f) | f <- fs, symbol f /= "make"] [ExportMemory "memory"]
+workload = Program storage [] fs [(symbol f,symbol f) | f <- fs, symbol f /= "make"] [ExportMemory "memory"]
   where
     record = TypeIdx 0
-    layout = emptyResources {memory = Just (Limits 128 Nothing),
+    storage = emptyResources {memory = Just (Limits 128 Nothing),
                              recTypes = [Struct [Field I32 False,Field I32 False]]}
     unary name = Procedure name [("x",I32)] (Just I32) []
     step name a b = unary name [Get "x", Emit (I32Const a), Emit I32Mul, Emit (I32Const b), Emit I32Sub]
     stages :: Num a => [Stage a]
     stages = [MultiplyBy 3,AddBy 7,KeepAbove 0,MaskBy 65535,KeepBelow 50000]
-    field = maybe (error "invalid example layout") id (foldField "field" (0::Int32) 2 1 stages Sum)
+    field = maybe (error "invalid example layout") id $ do
+      rows <- layout False [("key",Word32Field),("value",Word32Field)]
+      foldColumn "field" (0::Int32) rows "value" stages Sum
+    -- Keep the scalar reference hand-staged. The browser suite compares
+    -- it with a vector loop inferred from separate native callbacks.
+    callback key ops = unary key (Get "x" : map Emit ops)
+    mapped = MapEach (callback "scale" [I32Const 3,I32Mul,I32Const 7,I32Add]) Input
+    positive = FilterEach (callback "positive" [I32Const 0,I32GtS]) mapped
+    masked = MapEach (callback "low" [I32Const 65535,I32And]) positive
+    selected = FilterEach (callback "limit" [I32Const 50000,I32LtS]) masked
+    reducer = Procedure "sum" [("a",I32),("b",I32)] (Just I32) []
+      [Get "a",Get "b",Emit I32Add]
     mix = Get "x" : concat (replicate 4 [Emit (I32Const 31),Emit I32Mul,Emit (I32Const 19),Emit I32Xor])
     fs =
       [ step "next" 1664525 (-1013904223), scanI32 "scan" "next"
@@ -61,7 +72,7 @@ workload = Program layout [] fs [(symbol f,symbol f) | f <- fs, symbol f /= "mak
       , foldPacked "wide" (0::Int64) stages Sum
       , foldPacked "product" (0::Int32) [KeepEqual 3] Product
       , foldPacked "xor" (0::Int64) [] BitXor
-      , foldPackedSIMD "smallV" (0::Int32) stages Sum
+      , maybe (error "expected callback fusion") id (fuse True "smallV" selected reducer)
       , foldPackedSIMD "wideV" (0::Int64) stages Sum
       , foldPackedSIMD "productV" (0::Int32) [KeepEqual 3] Product
       , foldPackedSIMD "xorV" (0::Int64) [] BitXor
