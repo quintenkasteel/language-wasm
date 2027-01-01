@@ -99,6 +99,8 @@ instruction op = case op of
   StructNewDefault i -> "struct.new_default " <> tid i
   StructGet i j -> "struct.get " <> tid i <> " " <> number j
   StructSet i j -> "struct.set " <> tid i <> " " <> number j
+  ArrayNewFixed i n -> "array.new_fixed " <> tid i <> " " <> number n
+  ArrayCopy dst src -> "array.copy " <> tid dst <> " " <> tid src
   ArrayNew i -> "array.new " <> tid i
   ArrayNewDefault i -> "array.new_default " <> tid i
   ArrayGet i -> "array.get " <> tid i

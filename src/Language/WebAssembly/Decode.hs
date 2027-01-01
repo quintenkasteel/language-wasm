@@ -277,6 +277,8 @@ instructions resolveType depth
           5 -> StructSet <$> tid <*> u32
           6 -> ArrayNew <$> tid
           7 -> ArrayNewDefault <$> tid
+          8 -> ArrayNewFixed <$> tid <*> u32
+          17 -> ArrayCopy <$> tid <*> tid
           11 -> ArrayGet <$> tid
           14 -> ArraySet <$> tid
           15 -> pure ArrayLen

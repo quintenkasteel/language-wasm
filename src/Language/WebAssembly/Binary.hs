@@ -128,6 +128,8 @@ instruction ids op = case op of
   StructSet i j -> gc 5 i <> unsigned j
   ArrayNew i -> gc 6 i
   ArrayNewDefault i -> gc 7 i
+  ArrayNewFixed i n -> gc 8 i <> unsigned n
+  ArrayCopy dst (TypeIdx src) -> gc 17 dst <> unsigned src
   ArrayGet i -> gc 11 i
   ArraySet i -> gc 14 i
   ArrayLen -> word8 251 <> word8 15

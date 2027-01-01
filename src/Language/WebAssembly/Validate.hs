@@ -239,6 +239,20 @@ frame res declared locals functions result labels initial body = foldM step (Sta
         Field t _ <- array i
         unless (defaultable t) (invalid "non-defaultable array")
         nonNull i <$> pop s I32
+      ArrayNewFixed i n -> do
+        Field t _ <- array i
+        -- Never expand an untrusted u32 count into a list. A polymorphic
+        -- stack can supply all remaining elements once it is empty.
+        let consume 0 st = Right st
+            consume _ st@(Stack True []) = Right st
+            consume k st = pop st t >>= consume (k-1)
+        nonNull i <$> consume n s
+      ArrayCopy dst src -> do
+        Field target mutable <- array dst
+        Field source _ <- array src
+        unless mutable (invalid "immutable array")
+        unless (compatible target source) (invalid "incompatible array elements")
+        foldM pop s [I32,I32,Ref Nullable src,I32,Ref Nullable dst]
       ArrayGet i -> do
         Field t _ <- array i
         push (Just t) <$> foldM pop s [I32,Ref Nullable i]

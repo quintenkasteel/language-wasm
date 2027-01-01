@@ -83,6 +83,7 @@ data Instruction
   | StructNew TypeIdx | StructNewDefault TypeIdx
   | StructGet TypeIdx Word32 | StructSet TypeIdx Word32
   | ArrayNew TypeIdx | ArrayNewDefault TypeIdx | ArrayGet TypeIdx | ArraySet TypeIdx | ArrayLen
+  | ArrayNewFixed TypeIdx Word32 | ArrayCopy TypeIdx TypeIdx
   | Simd Text (Maybe MemArg) [Word8]
   | BlockSig Signature [Instruction]
   | LoopSig Signature [Instruction]

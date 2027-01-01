@@ -330,6 +330,12 @@ instructions funcs locals input = do
       signature ds
     prepend prefix (ops,rest) = (prefix ++ ops,rest)
     one labels k ns = case (k,ns) of
+      ("array.new_fixed",A i:A n:rest) -> do
+        op <- ArrayNewFixed <$> (TypeIdx <$> nat i) <*> nat n
+        pure (op,rest)
+      ("array.copy",A i:A j:rest) -> do
+        op <- ArrayCopy <$> (TypeIdx <$> nat i) <*> (TypeIdx <$> nat j)
+        pure (op,rest)
       ("struct.get",A i:A j:rest) -> do
         op <- StructGet <$> (TypeIdx <$> nat i) <*> nat j
         pure (op,rest)
